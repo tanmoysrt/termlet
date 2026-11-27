@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
+<title>tiny-kvm</title>
+<link rel="stylesheet" href="xterm.css">
+<link rel="stylesheet" href="ui.css">
+<style>
+body { height: 100dvh; display: flex; flex-direction: column; background: var(--term); overflow: hidden; }
+.screen { position: relative; flex: 1; min-height: 0; padding: 14px 0 0 18px; }
+#term { height: 100%; transition: opacity .2s; }
+body.off #term { opacity: .3; }
+.xterm-viewport { background: var(--term) !important; }
+
+.anchor { position: absolute; top: 12px; right: 14px; z-index: 10; }
+.chip { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border: 0; border-radius: 999px; background: var(--t-chip); color: var(--t-text); font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+.chip.on { background: var(--t-chip-on); }
+.chip .spin { width: 11px; height: 11px; }
+.pop { position: absolute; top: 36px; right: 0; width: 320px; border-radius: 14px; background: var(--raise); border: 1px solid var(--border); box-shadow: var(--shadow); color: var(--text); overflow: hidden; animation: pop .15s ease-out; }
+@keyframes pop { from { opacity: 0; transform: translateY(-4px); } }
+.pop-head { display: flex; align-items: center; gap: 10px; height: 52px; padding: 0 14px; font-weight: 600; }
+.pop-head .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pop-head .muted { font-weight: 400; font-size: 13px; white-space: nowrap; }
+.pop-head .btn.icon { margin: 0 -6px; }
+.group { border-top: 1px solid var(--border); }
+.pop .note { padding: 10px 14px 12px; font-size: 13px; color: var(--muted); border-top: 1px solid var(--border); }
+.net-list { max-height: min(50vh, 360px); overflow-y: auto; }
+
+.toast { position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border-radius: 999px; background: var(--t-chip); color: var(--t-text); font-size: 12px; font-weight: 500; animation: toast .14s ease-out; z-index: 5; }
+.toast .ico { color: #22c55e; width: 14px; height: 14px; }
+@keyframes toast { from { opacity: 0; transform: translate(-50%, 4px); } }
+
+.keys { display: none; gap: 6px; padding: 10px 12px; border-top: 1px solid #1f1f23; overflow-x: auto; flex: none; }
+.keys button { height: 40px; min-width: 44px; padding: 0 12px; flex: none; border: 0; border-radius: 10px; background: var(--t-chip); color: var(--t-text); font: 13px var(--mono); }
+.keys button.on { background: var(--t-text); color: var(--term); }
+
+@media (max-width: 640px), (pointer: coarse) { .keys { display: flex; } }
+@media (max-width: 640px) {
+  .screen { padding: 10px 0 0 10px; }
+  .chip .lbl { display: none; }
+  .chip { width: 28px; padding: 0; justify-content: center; }
+  .pop { position: fixed; left: 10px; right: 10px; top: auto; bottom: 72px; width: auto; }
+}
+</style>
+</head>
+<body class="off">
+<main class="screen">
+  <div id="term"></div>
+  <div class="toast" id="toast" hidden></div>
+  <div class="anchor" id="anchor">
+    <button class="chip" id="chip" aria-haspopup="dialog"></button>
+    <div class="pop" id="pop" role="dialog" hidden></div>
+  </div>
+</main>
+<nav class="keys" id="keys">
+  <button data-key="esc">Esc</button>
+  <button data-key="tab">Tab</button>
+  <button data-key="ctrl">Ctrl</button>
+  <button data-key="ctrl-c">^C</button>
+  <button data-key="ctrl-d">^D</button>
+  <button data-key="up" aria-label="Up">↑</button>
+  <button data-key="down" aria-label="Down">↓</button>
+  <button data-key="left" aria-label="Left">←</button>
+  <button data-key="right" aria-label="Right">→</button>
+</nav>
+<script src="xterm.js"></script>
+<script src="addon-fit.js"></script>
+<script src="net.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const encoder = new TextEncoder();
+const KEYS = { esc: "\x1b", tab: "\t", "ctrl-c": "\x03", "ctrl-d": "\x04", up: "\x1b[A", down: "\x1b[B", right: "\x1b[C", left: "\x1b[D" };
+
+// The terminal and the WebSocket to the board.
+class Console {
+  constructor() {
+    const phone = matchMedia("(max-width: 640px)").matches;
+    this.term = new Terminal({
+      cursorBlink: true,
+      fontSize: phone ? 12 : 14,
+      fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--mono"),
+      scrollback: 5000,
+      theme: { background: getComputedStyle(document.body).backgroundColor, selectionBackground: "rgba(255,255,255,.22)" },
+    });
+    this.fit = new FitAddon.FitAddon();
+    this.term.loadAddon(this.fit);
+    this.term.open($("term"));
+    this.fit.fit();
+    this.term.focus();
+    this.ctrl = false;
+    this.status = new Status(this);
+    this.bindTerminal();
+    this.bindKeys();
+    addEventListener("resize", () => this.fit.fit());
+  }
+
+  connect() {
+    this.ws = new WebSocket(`ws://${location.hostname}:81/`);
+    this.ws.binaryType = "arraybuffer";
+    this.ws.onopen = () => {
+      this.term.reset();
+      this.sendSize();
+      this.status.online();
+    };
+    this.ws.onmessage = (e) => (typeof e.data === "string" ? this.status.message(JSON.parse(e.data)) : this.term.write(new Uint8Array(e.data)));
+    // The board refuses the socket without a session: then go sign in.
+    this.ws.onclose = async () => {
+      this.status.offline();
+      const auth = await Net.auth().catch(() => null);
+      if (auth && !auth.session) return location.replace("/");
+      setTimeout(() => this.connect(), 2000);
+    };
+  }
+
+  send(text) {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(encoder.encode(text));
+  }
+
+  control(text) {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(text);
+  }
+
+  // The target bridge turns this into the pty size.
+  sendSize() {
+    this.send(`\x1b_tkvm;resize;${this.term.rows};${this.term.cols}\x1b\\`);
+  }
+
+  clear() {
+    this.term.clear();
+    this.term.focus();
+  }
+
+  bindTerminal() {
+    this.term.onResize(() => this.sendSize());
+    this.term.onData((data) => this.send(this.applyCtrl(data)));
+    // Ctrl+Shift+V: let the browser paste, xterm sends the pasted text.
+    this.term.attachCustomKeyEventHandler((e) => !(e.ctrlKey && e.shiftKey && e.code === "KeyV"));
+    // Copy on select, like ttyd.
+    $("term").addEventListener("mouseup", () => {
+      if (!this.term.hasSelection()) return;
+      if (copyText(this.term.getSelection())) toast("Copied");
+      this.term.focus();
+    });
+  }
+
+  applyCtrl(data) {
+    if (!this.ctrl || data.length !== 1 || !/[a-z@\[\\\]^_]/i.test(data)) return data;
+    this.setCtrl(false);
+    return String.fromCharCode(data.toUpperCase().charCodeAt(0) & 0x1f);
+  }
+
+  setCtrl(on) {
+    this.ctrl = on;
+    document.querySelector('[data-key="ctrl"]').classList.toggle("on", on);
+  }
+
+  // pointerdown + preventDefault keeps focus (and the phone keyboard) on the terminal.
+  bindKeys() {
+    $("keys").addEventListener("pointerdown", (e) => {
+      const key = e.target.closest("button");
+      if (!key) return;
+      e.preventDefault();
+      if (key.dataset.key === "ctrl") this.setCtrl(!this.ctrl);
+      else this.send(KEYS[key.dataset.key]);
+      this.term.focus();
+    });
+  }
+}
+
+// The chip, its popover, and latency pings over the WebSocket.
+class Status {
+  constructor(con) {
+    this.con = con;
+    this.info = null;
+    this.rtts = [];
+    this.sent = new Map();
+    this.seq = 0;
+    this.view = null;
+    $("chip").onclick = () => this.toggle();
+    $("pop").addEventListener("click", (e) => this.click(e));
+    document.addEventListener("pointerdown", (e) => this.view && !$("anchor").contains(e.target) && this.close());
+    document.addEventListener("keydown", (e) => e.key === "Escape" && this.view && this.close());
+    setInterval(() => this.ping(), 2000);
+    this.render();
+  }
+
+  online() {
+    this.up = true;
+    this.rtts = [];
+    this.render();
+  }
+
+  offline() {
+    this.up = false;
+    this.sent.clear();
+    this.render();
+  }
+
+  ping() {
+    if (!this.up) return;
+    const n = ++this.seq;
+    this.sent.set(n, performance.now());
+    this.con.control(`p${n}`);
+  }
+
+  message(info) {
+    const start = this.sent.get(info.n);
+    if (start) {
+      this.sent.delete(info.n);
+      this.rtts = [...this.rtts, Math.round(performance.now() - start)].slice(-30);
+    }
+    this.info = info;
+    this.render();
+  }
+
+  latency() {
+    const last = this.rtts.slice(-3).sort((a, b) => a - b);
+    return last.length ? last[Math.floor(last.length / 2)] : null;
+  }
+
+  slow() {
+    return this.latency() > 150;
+  }
+
+  render() {
+    document.body.classList.toggle("off", !this.up);
+    $("chip").classList.toggle("on", !!this.view);
+    $("chip").innerHTML = this.chip();
+    if (this.view === "details") $("pop").innerHTML = this.details();
+  }
+
+  chip() {
+    if (!this.up) return `<span class="spin"></span><span class="lbl">${this.info ? "Reconnecting" : "Connecting"}</span>`;
+    const label = this.slow() ? `Slow · ${this.latency()} ms` : esc(this.info?.ssid || "tiny-kvm");
+    return `<span class="dot ${this.slow() ? "warn" : ""}"></span><span class="lbl">${label}</span>`;
+  }
+
+  details() {
+    const i = this.info || {};
+    const lat = this.latency();
+    const kv = (k, v, o = {}) => `<div class="item"><div class="row"><span class="k">${k}</span><span class="v ${o.cls || ""}">${v}</span><span class="act">${o.act || ""}</span></div></div>`;
+    const copy = (k, v) => `<button class="btn icon ghost" data-copy="${esc(v)}" aria-label="Copy ${k}">${I.copy}</button>`;
+    const action = (act, icon, label, end = "") => `<div class="item"><div class="row" data-act="${act}" tabindex="0" role="button">${icon}<span class="name">${label}</span><span class="lane">${end}</span></div></div>`;
+    return `<div class="pop-head">${wifi(i.rssi ?? -100)}<span class="grow">${esc(i.ssid || "")}</span><span class="muted">${this.up ? `${i.rssi} dBm` : ""}</span></div>
+      <div class="group kv">
+        ${kv("Latency", lat == null ? "" : `${this.spark()}${lat} ms`, { cls: this.slow() ? "warn" : "" })}
+        ${kv("Address", esc(i.host || ""), { act: i.host ? copy("address", i.host) : "" })}
+        ${kv("IP", esc(i.ip || ""), { act: i.ip ? copy("IP", i.ip) : "" })}
+        ${kv("Uptime", i.up == null ? "" : uptime(i.up))}
+      </div>
+      <div class="group menu">${action("change", I.swap, "Change network", I.chev)}${action("clear", I.trash, "Clear screen")}${action("logout", I.out, "Sign out")}</div>`;
+  }
+
+  spark() {
+    const v = this.rtts, w = 48, h = 12, max = Math.max(...v, 60);
+    if (v.length < 2) return "";
+    const pts = v.map((y, i) => `${((i * w) / (v.length - 1)).toFixed(1)},${(h - (Math.min(y, max) / max) * h).toFixed(1)}`);
+    return `<svg class="spark" viewBox="0 0 ${w} ${h}"><polyline points="${pts.join(" ")}"/></svg>`;
+  }
+
+  toggle() {
+    if (this.view) return this.close();
+    this.view = "details";
+    $("pop").hidden = false;
+    this.render();
+  }
+
+  close() {
+    this.view = null;
+    $("pop").hidden = true;
+    this.render();
+    this.con.term.focus();
+  }
+
+  click(e) {
+    const copyBtn = e.target.closest("[data-copy]");
+    if (copyBtn) return copyText(copyBtn.dataset.copy) && toast("Copied");
+    const row = e.target.closest("[data-act]");
+    if (!row) return;
+    if (row.dataset.act === "clear") return this.close(), this.con.clear();
+    if (row.dataset.act === "change") return new ChangeView(this).open();
+    if (row.dataset.act === "logout") return Net.logout().finally(() => location.replace("/"));
+  }
+}
+
+// "Change network" inside the popover.
+class ChangeView {
+  constructor(status) {
+    this.status = status;
+    this.current = status.info?.ssid || "";
+  }
+
+  open() {
+    this.status.view = "change";
+    $("pop").innerHTML = `<div class="pop-head"><button class="btn icon ghost" data-back aria-label="Back">${I.back}</button><span class="grow">Change network</span><button class="btn icon ghost" data-scan aria-label="Scan">${I.refresh}</button></div>
+      <div class="group net-list" id="nets"></div>
+      <p class="note" id="change-note" hidden></p>`;
+    $("pop").querySelector("[data-back]").onclick = (e) => this.back(e);
+    $("pop").querySelector("[data-scan]").onclick = () => this.scan(true);
+    this.list = new NetList($("nets"), { current: this.current, onJoin: (ssid, pass) => this.join(ssid, pass) });
+    this.scan(true);
+  }
+
+  back(e) {
+    e.stopPropagation();
+    if (this.list.busy) return;
+    this.status.view = "details";
+    this.status.render();
+  }
+
+  async scan(fresh) {
+    const btn = $("pop").querySelector("[data-scan]");
+    if (!btn || btn.classList.contains("busy")) return;
+    btn.classList.add("busy");
+    this.list.showScanning();
+    const current = (res) => res.networks.some((n) => n.ssid === this.current) ? res.networks : [{ ssid: this.current, rssi: this.status.info?.rssi ?? -60, lock: true }, ...res.networks];
+    await Net.scanAll(fresh, (res) => this.list.setNetworks(current(res))).catch(() => {});
+    btn.classList.remove("busy");
+  }
+
+  async join(ssid, pass) {
+    this.list.setBusy(true);
+    const res = await Net.join(ssid, pass).catch(() => ({ error: "Could not reach tiny-kvm" }));
+    const st = res.error ? { state: "failed", reason: res.error } : await Net.waitForJoin(ssid);
+    if (st.state === "joined") {
+      $("change-note").textContent = `tiny-kvm moved to ${ssid}. Open ${st.host} on that network.`;
+      $("change-note").hidden = false;
+      return;
+    }
+    this.list.setBusy(false);
+    this.list.setError(st.reason);
+  }
+}
+
+function uptime(s) {
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+  if (d) return `${d}d ${h}h`;
+  if (h) return `${h}h ${m}m`;
+  return m ? `${m}m` : `${s}s`;
+}
+
+function toast(text) {
+  const el = $("toast");
+  el.innerHTML = `${I.check}${esc(text)}`;
+  el.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => (el.hidden = true), 1400);
+  return true;
+}
+
+new Console().connect();
+</script>
+</body>
+</html>

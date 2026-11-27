@@ -1,0 +1,12 @@
+# Lets agetty and login use the bridge's pty (stock policy allows real ttys only).
+module tiny_kvm 1.0;
+
+require {
+  type getty_t;
+  type local_login_t;
+  type devpts_t;
+  class chr_file { read write open ioctl getattr setattr lock append };
+}
+
+allow getty_t devpts_t:chr_file { read write open ioctl getattr setattr lock append };
+allow local_login_t devpts_t:chr_file { read write open ioctl getattr setattr lock append };

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>tiny-kvm</title>
+<link rel="stylesheet" href="ui.css">
+</head>
+<body class="page">
+<div class="col">
+  <div class="page-head"><span class="badge" id="badge"></span><h1>Sign in to tiny-kvm</h1></div>
+  <div class="stack" id="form"></div>
+</div>
+<script src="net.js"></script>
+<script>
+document.getElementById("badge").innerHTML = I.term;
+const form = new PasswordForm(document.getElementById("form"), {
+  label: "Sign in",
+  busyLabel: "Signing in",
+  onSubmit: async (pass) => {
+    if (!pass) return form.setError("Enter the password");
+    form.setBusy(true);
+    const res = await Net.login(pass).catch(() => ({ error: "Could not reach tiny-kvm" }));
+    if (res.status === 200) return location.replace("/");
+    form.setBusy(false);
+    if (res.status === 429) return form.lock(res.wait);
+    form.setError(res.error || "Could not sign in");
+  },
+});
+</script>
+</body>
+</html>

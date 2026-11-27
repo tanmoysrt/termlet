@@ -1,0 +1,10 @@
+# Build output
+build/
+*.bin
+*.elf
+*.map
+
+# Secrets: never commit
+secrets.h
+.env
+.env.*

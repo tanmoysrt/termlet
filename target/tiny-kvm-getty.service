@@ -1,0 +1,15 @@
+[Unit]
+Description=tiny-kvm login prompt
+BindsTo=tiny-kvm-console.service
+After=tiny-kvm-console.service systemd-user-sessions.service
+StartLimitIntervalSec=0
+
+[Service]
+# agetty sleeps 10 s if its tty is missing, so wait for the bridge's pty first.
+ExecStartPre=/bin/sh -c 'for i in $$(seq 50); do [ -e /dev/tiny-kvm-tty ] && exit 0; sleep 0.2; done; exit 1'
+ExecStart=-/sbin/agetty -L tiny-kvm-tty 115200 xterm-256color
+Restart=always
+RestartSec=0.5
+
+[Install]
+WantedBy=tiny-kvm-console.service

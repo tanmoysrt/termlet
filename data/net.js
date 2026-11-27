@@ -1,0 +1,263 @@
+// Shared by the console and the setup page: icons, the board's Wi-Fi API, the network list.
+
+const svg = (d) => `<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const I = {
+  lock: svg('<rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/>'),
+  check: svg('<path d="M3.5 8.5l3 3 6-6.5"/>'),
+  back: svg('<path d="M10 3.5L5.5 8l4.5 4.5"/>'),
+  chev: svg('<path d="M6 3.5L10.5 8 6 12.5"/>'),
+  eye: svg('<path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/>'),
+  refresh: svg('<path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.5 2.5V6H10"/>'),
+  plus: svg('<path d="M8 3.5v9M3.5 8h9"/>'),
+  trash: svg('<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.1a1 1 0 0 0 1 .9h3.8a1 1 0 0 0 1-.9l.6-8.1"/>'),
+  copy: svg('<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/>'),
+  term: svg('<rect x="2" y="3" width="12" height="10" rx="2"/><path d="M5 6.5L7 8.2 5 10M8.5 10.5h2.5"/>'),
+  out: svg('<path d="M9.5 3H4.5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h5M7 8h6.5M11 5.5L13.5 8 11 10.5"/>'),
+  swap: svg('<path d="M3 5.5h9.5M10 3l2.5 2.5L10 8M13 10.5H3.5M6 8l-2.5 2.5L6 13"/>'),
+};
+
+function wifi(rssi) {
+  const n = rssi >= -55 ? 3 : rssi >= -67 ? 2 : rssi >= -78 ? 1 : 0;
+  const arcs = ["M5.7 10.3a3.2 3.2 0 0 1 4.6 0", "M3.7 8.3a6 6 0 0 1 8.6 0", "M1.7 6.3a8.8 8.8 0 0 1 12.6 0"];
+  return `<svg class="ico wifi" viewBox="0 0 16 16" fill="none" stroke-width="1.4" stroke-linecap="round">${arcs
+    .map((d, i) => `<path d="${d}" stroke="${i < n ? "currentColor" : "var(--dim)"}"/>`)
+    .join("")}<circle cx="8" cy="12.6" r="1" fill="currentColor"/></svg>`;
+}
+
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function post(path, data) {
+  const res = await fetch(path, { method: "POST", body: new URLSearchParams(data) });
+  return { status: res.status, ...(await res.json().catch(() => ({}))) };
+}
+
+const Net = {
+  auth: () => fetch("/api/auth").then((r) => r.json()),
+  createPassword: (pass) => post("/api/password", { pass }),
+  login: (pass) => post("/api/login", { pass }),
+  logout: () => post("/api/logout", {}),
+
+  async scan(fresh) {
+    const res = await fetch(`/api/scan${fresh ? "?fresh=1" : ""}`);
+    return res.json();
+  },
+
+  async join(ssid, pass) {
+    const res = await fetch("/api/join", { method: "POST", body: new URLSearchParams({ ssid, pass }) });
+    return res.ok ? {} : res.json();
+  },
+
+  async status() {
+    const res = await fetch("/api/join");
+    return res.json();
+  },
+
+  // Poll until the join ends. Fetches fail while the radio switches; keep trying.
+  async waitForJoin(ssid) {
+    for (let i = 0; i < 40; i++) {
+      await sleep(1000);
+      const st = await this.status().catch(() => null);
+      if (st && st.ssid === ssid && (st.state === "joined" || st.state === "failed")) return st;
+    }
+    return { state: "failed", reason: "Could not connect" };
+  },
+
+  // Scan, and call back with each result until the scan is done.
+  async scanAll(fresh, onResult) {
+    let res = await this.scan(fresh);
+    if (!fresh && !res.scanning && !res.networks.length) res = await this.scan(true);
+    onResult(res);
+    while (res.scanning) {
+      await sleep(800);
+      res = await this.scan(false);
+      onResult(res);
+    }
+  },
+};
+
+// The page is plain HTTP, so navigator.clipboard is not there. execCommand still works.
+function copyText(text) {
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.style.cssText = "position:fixed;opacity:0;top:0;left:0";
+  document.body.append(area);
+  area.select();
+  const ok = document.execCommand("copy");
+  area.remove();
+  return ok;
+}
+
+// One password field with a show button, and a full-width submit button under it.
+class PasswordForm {
+  constructor(el, { label, busyLabel, onSubmit }) {
+    this.label = label;
+    this.busyLabel = busyLabel;
+    el.innerHTML = `<label class="input"><input type="password" placeholder="Password" aria-label="Password" maxlength="64" autocomplete="current-password"><button class="btn icon ghost" type="button" aria-label="Show password">${I.eye}</button></label><p class="errtxt" hidden></p><button class="btn primary" type="button">${label}</button>`;
+    this.input = el.querySelector("input");
+    this.button = el.querySelector(".btn.primary");
+    this.field = el.querySelector(".input");
+    this.msg = el.querySelector(".errtxt");
+    el.querySelector(".btn.icon").onclick = () => this.toggleEye();
+    this.button.onclick = () => onSubmit(this.input.value);
+    this.input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !this.button.disabled) onSubmit(this.input.value);
+    });
+    this.input.focus();
+  }
+
+  setBusy(on) {
+    this.input.disabled = this.button.disabled = on;
+    this.button.innerHTML = on ? `<span class="spin"></span>${this.busyLabel}` : this.label;
+    if (on) this.setError("");
+  }
+
+  setError(msg) {
+    this.field.classList.toggle("err", !!msg);
+    this.msg.textContent = msg;
+    this.msg.hidden = !msg;
+    if (msg && !this.input.disabled) this.input.focus();
+  }
+
+  // Too many tries: count down, then let the user try again.
+  lock(secs) {
+    this.input.value = "";
+    this.input.disabled = this.button.disabled = true;
+    this.button.innerHTML = this.label;
+    const tick = () => {
+      if (secs <= 0) {
+        this.input.disabled = this.button.disabled = false;
+        return this.setError("");
+      }
+      this.msg.textContent = `Too many tries. Try again in ${secs--} s`;
+      this.msg.hidden = false;
+      setTimeout(tick, 1000);
+    };
+    tick();
+  }
+
+  toggleEye() {
+    this.input.type = this.input.type === "password" ? "text" : "password";
+    this.input.focus();
+  }
+}
+
+const OTHER = Symbol("other");
+
+// A list of networks. Picking one opens a password row under it. Busy and error states
+// patch the open row in place, so a typed password survives.
+class NetList {
+  constructor(el, { current = "", onJoin }) {
+    this.el = el;
+    this.current = current;
+    this.onJoin = onJoin;
+    this.nets = [];
+    this.picked = null;
+    this.busy = false;
+    el.addEventListener("click", (e) => this.click(e));
+    el.addEventListener("keydown", (e) => this.key(e));
+  }
+
+  showScanning() {
+    if (this.nets.length) return;
+    this.el.innerHTML = [58, 44, 66, 50]
+      .map((w) => `<div class="item"><div class="row"><span class="skel" style="width:16px"></span><span class="skel" style="width:${w}%"></span></div></div>`)
+      .join("");
+  }
+
+  setNetworks(nets) {
+    if (this.busy) return;
+    this.nets = nets;
+    this.render();
+  }
+
+  setBusy(on) {
+    this.busy = on;
+    this.el.querySelectorAll(".item:not(.open)").forEach((item) => item.classList.toggle("dimmed", on));
+    const open = this.el.querySelector(".item.open");
+    if (!open) return;
+    open.querySelectorAll("input").forEach((input) => (input.disabled = on));
+    const btn = open.querySelector(".connect");
+    btn.disabled = on;
+    btn.innerHTML = on ? '<span class="spin"></span>Connecting' : "Connect";
+    if (on) this.setError("");
+  }
+
+  setError(msg) {
+    const open = this.el.querySelector(".item.open");
+    if (!open) return;
+    open.querySelector(".input")?.classList.toggle("err", !!msg);
+    open.querySelector(".errtxt").textContent = msg;
+    open.querySelector(".errtxt").hidden = !msg;
+    if (msg) open.querySelector(".pass, .ssid")?.focus();
+  }
+
+  render(keepTyped = true) {
+    const rows = this.nets.map((n) => this.row(n)).join("");
+    const other = this.picked === OTHER
+      ? `<div class="item picked open" data-other="1"><div class="row">${I.plus}<span class="name"><input class="ssid" placeholder="Network name" aria-label="Network name" maxlength="32" autocomplete="off"></span><span class="lane"></span></div>${this.passRow(true)}</div>`
+      : `<div class="item" data-other="1"><div class="row muted" tabindex="0" role="button">${I.plus}<span class="name">Other network</span><span class="lane"></span></div></div>`;
+    const typed = !keepTyped ? [] : [...this.el.querySelectorAll(".item.open input")].map((input) => [input.className, input.value]);
+    this.el.innerHTML = rows + other;
+    for (const [cls, value] of typed) {
+      const input = this.el.querySelector(`.item.open input.${cls}`);
+      if (input) input.value = value;
+    }
+  }
+
+  row(n) {
+    const current = n.ssid === this.current;
+    const open = n.ssid === this.picked;
+    const cls = current ? "current" : open ? "picked open" : "";
+    const end = current ? `<span class="end">${I.check}Connected</span>` : "";
+    const attrs = current ? "" : ' tabindex="0" role="button"';
+    return `<div class="item ${cls}" data-ssid="${esc(n.ssid)}"><div class="row"${attrs}>${wifi(n.rssi)}<span class="name">${esc(n.ssid)}</span>${end}<span class="lane">${n.lock ? I.lock : ""}</span></div>${open ? this.passRow(n.lock) : ""}</div>`;
+  }
+
+  passRow(lock) {
+    const input = lock
+      ? `<label class="input"><input class="pass" type="password" aria-label="Password" maxlength="63" autocomplete="off"><button class="btn icon ghost eye" type="button" aria-label="Show password">${I.eye}</button></label>`
+      : "";
+    return `<div class="pw"><div class="pw-line">${input}<button class="btn primary connect" type="button"${lock ? "" : ' style="flex:1"'}>Connect</button></div><p class="errtxt" hidden></p></div>`;
+  }
+
+  pick(ssid) {
+    if (this.busy || ssid === this.current) return;
+    this.picked = this.picked === ssid ? null : ssid;
+    this.render(false);
+    this.el.querySelector(".item.open .ssid, .item.open .pass")?.focus();
+  }
+
+  submit() {
+    const open = this.el.querySelector(".item.open");
+    const ssid = this.picked === OTHER ? open.querySelector(".ssid").value.trim() : this.picked;
+    const pass = open.querySelector(".pass")?.value || "";
+    if (!ssid) return this.setError("Enter the network name");
+    if (pass && pass.length < 8) return this.setError("Password is at least 8 characters");
+    this.onJoin(ssid, pass);
+  }
+
+  click(e) {
+    if (e.target.closest(".eye")) return this.toggleEye(e.target.closest(".input"));
+    if (e.target.closest(".connect")) return this.submit();
+    const row = e.target.closest(".row");
+    if (row && !e.target.closest("input")) this.pick(this.ssidOf(row));
+  }
+
+  key(e) {
+    if (e.key !== "Enter") return;
+    if (e.target.matches("input")) return this.submit();
+    if (e.target.matches(".row")) this.pick(this.ssidOf(e.target));
+  }
+
+  ssidOf(row) {
+    const item = row.parentNode;
+    return item.dataset.other ? OTHER : item.dataset.ssid;
+  }
+
+  toggleEye(field) {
+    const input = field.querySelector("input");
+    input.type = input.type === "password" ? "text" : "password";
+    input.focus();
+  }
+}
