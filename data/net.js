@@ -32,7 +32,8 @@ async function post(path, data) {
 }
 
 const Net = {
-  auth: () => fetch("/api/auth").then((r) => r.json()),
+  // An error status (such as 503 from the relay when the board is offline) is a failure, not "signed out".
+  auth: () => fetch("/api/auth").then((r) => (r.ok ? r.json() : Promise.reject(new Error(r.status)))),
   createPassword: (pass) => post("/api/password", { pass }),
   login: (pass) => post("/api/login", { pass }),
   logout: () => post("/api/logout", {}),

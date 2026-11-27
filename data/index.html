@@ -97,7 +97,9 @@ class Console {
   }
 
   connect() {
-    this.ws = new WebSocket(`ws://${location.hostname}:81/`);
+    // On the LAN the board serves the terminal on port 81. Through the HTTPS relay it is /ws on the same host.
+    const url = location.protocol === "https:" ? `wss://${location.host}/ws` : `ws://${location.hostname}:81/`;
+    this.ws = new WebSocket(url);
     this.ws.binaryType = "arraybuffer";
     this.ws.onopen = () => {
       this.term.reset();
