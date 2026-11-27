@@ -4,11 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>tiny-kvm setup</title>
+<link rel="icon" href="logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="ui.css">
 </head>
 <body class="page">
 <div class="col" id="password" hidden>
-  <h1>Create a password</h1>
+  <div class="page-head"><svg class="logo" viewBox="0 0 512 512" role="img" aria-label="tiny-kvm"><rect class="tile" width="512" height="512" rx="104"/><path class="mark" d="M148 164 L244 256 L148 348"/><path class="go" d="M288 348 H372"/></svg><h1>Create a password</h1></div>
   <div class="stack">
     <label class="input" id="new-field"><input id="new-pass" type="password" placeholder="New password" aria-label="New password" maxlength="64" autocomplete="new-password"><button class="btn icon ghost eye" type="button" aria-label="Show password"></button></label>
     <label class="input" id="confirm-field"><input id="confirm-pass" type="password" placeholder="Confirm password" aria-label="Confirm password" maxlength="64" autocomplete="new-password"><button class="btn icon ghost eye" type="button" aria-label="Show password"></button></label>

@@ -2,7 +2,7 @@
   --bg: #f6f6f4; --panel: #fff; --raise: #fff; --field: #fff;
   --text: #18181b; --muted: #71717a; --faint: #a1a1aa; --dim: #d4d4d8;
   --border: #e7e7e4; --btn: #efefec; --ring: rgba(24,24,27,.08);
-  --ok: #16a34a; --ok-bg: #dcfce7; --warn: #d97706; --bad: #dc2626; --bad-bg: #fee2e2;
+  --ok: #16a34a; --ok-bg: #dcfce7; --logo-go: #22c55e; --warn: #d97706; --bad: #dc2626; --bad-bg: #fee2e2;
   --shadow: 0 1px 2px rgba(0,0,0,.04), 0 10px 30px rgba(0,0,0,.10);
   --term: #141416; --t-text: #e4e4e7; --t-chip: #222226; --t-chip-on: #2a2a2f;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
@@ -16,7 +16,7 @@
     --bg: #111113; --panel: #1a1a1c; --raise: #1f1f22; --field: #1a1a1c;
     --text: #ececee; --muted: #9a9aa2; --faint: #6b6b73; --dim: #3f3f46;
     --border: #2a2a2e; --btn: #27272b; --ring: rgba(255,255,255,.08);
-    --ok: #22c55e; --ok-bg: #14301f; --warn: #facc15; --bad: #f87171; --bad-bg: #3a1717;
+    --ok: #22c55e; --ok-bg: #14301f; --logo-go: #16a34a; --warn: #facc15; --bad: #f87171; --bad-bg: #3a1717;
     --shadow: 0 1px 2px rgba(0,0,0,.4), 0 14px 36px rgba(0,0,0,.55);
     --term: #0b0b0d; --t-chip: #1c1c20;
   }
@@ -96,3 +96,10 @@ body.page { min-height: 100dvh; background: var(--bg); }
 .badge { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: var(--btn); color: var(--text); margin-bottom: 12px; }
 .badge .ico { width: 20px; height: 20px; stroke-width: 1.8; }
 .badge.ok { background: var(--ok-bg); color: var(--ok); }
+
+/* Logo: dark tile on light pages, light tile on dark pages */
+.logo { display: block; width: 40px; height: 40px; margin-bottom: 12px; }
+.logo .tile { fill: var(--text); }
+.logo .mark, .logo .go { fill: none; stroke-width: 56; stroke-linecap: round; stroke-linejoin: round; }
+.logo .mark { stroke: var(--bg); }
+.logo .go { stroke: var(--logo-go); }
