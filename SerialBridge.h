@@ -55,6 +55,9 @@ class SerialBridge {
     if (ws_) ws_->disconnect();
   }
 
+  // Terminals open on port 81.
+  int clients() { return ws_ ? ws_->connectedClients() : 0; }
+
   // Keys for the target.
   void write(const uint8_t *data, size_t len) { Serial.write(data, len); }
 

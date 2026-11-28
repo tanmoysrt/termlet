@@ -36,6 +36,7 @@ ResetButton button(RESET_PIN, LED_PIN);
 //   anywhere  the relay only; the web page listens on loopback for the tunnel
 // Serial is the target's console: never log to it.
 void setup() {
+  setCpuFrequencyMhz(160);  // cooler than 240; TLS and the terminal keep up fine
   settings.begin();
   auth.begin();
   button.begin();
@@ -76,8 +77,10 @@ void loop() {
   bridge.loop();
   if (!settings.done) setupApi.loop();
   tunnel.setReady(net.online());
+  net.setBusy(bridge.clients() > 0 || tunnel.terminals() > 0);
   if (button.held()) {
     settings.resetSetup();
     ESP.restart();
   }
+  delay(1);  // let the idle task sleep the core; Serial buffers 4 KB meanwhile
 }

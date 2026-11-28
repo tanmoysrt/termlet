@@ -45,6 +45,7 @@ class Tunnel {
   // From the loop task. ready: Wi-Fi is up.
   void setReady(bool ready) { ready_ = ready; }
   bool online() const { return online_; }
+  int terminals() const { return terminals_; }
 
   // Console output for the remote terminals.
   void feed(const uint8_t *data, size_t len) {

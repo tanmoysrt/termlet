@@ -29,7 +29,7 @@ class WifiLink {
     http_ = http;
     WiFi.mode(settings_.done ? WIFI_STA : WIFI_AP_STA);
     WiFi.setHostname(host_);
-    WiFi.setSleep(false);  // modem sleep adds ~100 ms to every keystroke
+    WiFi.setSleep(false);  // until setBusy: the hotspot can't sleep
     if (!settings_.done) startHotspot();
     if (!settings_.ssid.isEmpty()) connectSaved();
     startMdns();
@@ -42,6 +42,14 @@ class WifiLink {
     keepConnected();
     stopHotspotWhenDue();
     if (showStatus) blink();
+  }
+
+  // Modem sleep keeps the radio off between beacons: much less heat, but ~100 ms on each
+  // keystroke. So it is on only while no terminal is open.
+  void setBusy(bool busy) {
+    if (apUp_ || busy == busy_) return;
+    busy_ = busy;
+    WiFi.setSleep(!busy);
   }
 
   bool hotspotUp() const { return apUp_; }
@@ -90,7 +98,7 @@ class WifiLink {
   const char *host_, *apSsid_;
   int led_;
   DNSServer dns_;
-  bool apUp_ = false, http_ = true;
+  bool apUp_ = false, http_ = true, busy_ = true;
   unsigned long lastRetry_ = 0, stopHotspotAt_ = 0;
 
   std::vector<Found> found_;
