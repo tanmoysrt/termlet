@@ -1,127 +1,167 @@
 #pragma once
 #include <WebServer.h>
 #include <LittleFS.h>
+#include <functional>
+#include <memory>
 #include "Auth.h"
+#include "Json.h"
+#include "Settings.h"
 #include "WifiLink.h"
 
-// HTTP side: the setup, sign-in and console pages, plus a small JSON API for the password,
-// the session, and scanning and joining networks.
+// HTTP: the pages, the static files and a small JSON API. Who may use the API depends on the
+// mode, so the sketch passes `allowed`:
+//   setup     the browser that holds setup (SetupApi)
+//   home      a password session
+//   anywhere  every request: the server listens on loopback only, and the relay signed them in
 class WebUi {
  public:
-  WebUi(WebServer &server, WifiLink &net, Auth &auth) : server_(server), net_(net), auth_(auth) {}
+  WebUi(Settings &settings, WifiLink &net, Auth &auth) : settings_(settings), net_(net), auth_(auth) {}
 
-  void begin() {
+  void begin(bool loopbackOnly, std::function<bool()> allowed) {
+    allowed_ = allowed;
+    server_.reset(loopbackOnly ? new WebServer(IPAddress(127, 0, 0, 1), 80) : new WebServer(80));
     LittleFS.begin();
+    version_ = readVersion();
     static const char *HEADERS[] = {"Cookie"};
-    server_.collectHeaders(HEADERS, 1);
-    server_.enableETag(true);
-    server_.on("/", [this] { sendPage(); });
-    server_.on("/api/auth", HTTP_GET, [this] { sendAuth(); });
-    server_.on("/api/password", HTTP_POST, [this] { createPassword(); });
-    server_.on("/api/login", HTTP_POST, [this] { login(); });
-    server_.on("/api/logout", HTTP_POST, [this] { logout(); });
-    server_.on("/api/scan", HTTP_GET, [this] { if (allowed()) sendScan(); });
-    server_.on("/api/join", HTTP_GET, [this] { if (allowed()) sendJoin(); });
-    server_.on("/api/join", HTTP_POST, [this] { if (allowed()) startJoin(); });
-    server_.serveStatic("/", LittleFS, "/", "no-cache");
-    server_.onNotFound([this] { notFound(); });
-    server_.begin();
+    server_->collectHeaders(HEADERS, 1);
+    // Files change only when the file system is written, so its build id makes a cheap ETag.
+    server_->enableETag(true, [this](FS &, const String &path) { return version_ + path; });
+    server_->addMiddleware([](WebServer &s, Middleware::Callback next) {
+      s.sendHeader("X-Frame-Options", "DENY");
+      s.sendHeader("X-Content-Type-Options", "nosniff");
+      s.sendHeader("Referrer-Policy", "no-referrer");
+      return next();
+    });
+    server_->on("/", [this] { sendPage(); });
+    server_->on("/api/auth", HTTP_GET, [this] { sendAuth(); });
+    server_->on("/api/scan", HTTP_GET, [this] { if (allowedOr401()) sendScan(); });
+    server_->on("/api/join", HTTP_GET, [this] { if (allowedOr401()) sendJoin(); });
+    server_->on("/api/join", HTTP_POST, [this] { if (allowedOr401()) startJoin(); });
+    if (homeMode()) addPasswordRoutes();
+    server_->serveStatic("/vendor/", LittleFS, "/vendor/", "public, max-age=31536000, immutable");
+    server_->serveStatic("/", LittleFS, "/", "no-cache");
+    server_->onNotFound([this] { notFound(); });
+    server_->begin();
   }
 
-  void loop() { server_.handleClient(); }
+  WebServer &server() { return *server_; }
+  void loop() { server_->handleClient(); }
 
-  // Reply to a WebSocket control message. "p<n>" is a latency ping; "" is a new client.
-  // Whether the board is on the relay, for the ping reply.
-  void showRemote(std::function<bool()> online) { remoteOnline_ = online; }
+  // Called when every session ends, to close open terminals too.
+  void onSignOutAll(std::function<void()> fn) { signOutAll_ = fn; }
 
-  // Also called from the tunnel task: keep it read-only.
+  // Reply to a terminal's control message: "p<n>" is a latency ping, "" a new terminal.
+  // The tunnel task calls it too, so it only reads.
   String control(const String &msg) {
     if (!msg.isEmpty() && msg[0] != 'p') return "";
     String n = msg.isEmpty() ? "0" : msg.substring(1);
-    return "{\"n\":" + String(n.toInt()) + ",\"ssid\":" + jsonStr(WiFi.SSID()) + ",\"ip\":" + jsonStr(ip()) +
-           ",\"host\":" + jsonStr(String(net_.host()) + ".local") + ",\"rssi\":" + String(WiFi.RSSI()) +
-           ",\"up\":" + String(millis() / 1000) + ",\"heap\":" + String(ESP.getFreeHeap()) +
-           ",\"minHeap\":" + String(ESP.getMinFreeHeap()) +
-           ",\"remote\":" + (remoteOnline_ && remoteOnline_() ? "true" : "false") + "}";
+    bool anywhere = settings_.anywhere();
+    return "{\"n\":" + String(n.toInt()) + ",\"mode\":\"" + (anywhere ? "anywhere" : "home") + "\",\"ssid\":" + Json::str(WiFi.SSID()) +
+           ",\"ip\":" + Json::str(net_.ip()) + ",\"host\":" + Json::str(anywhere ? settings_.relayHost : String(net_.host()) + ".local") +
+           ",\"rssi\":" + String(WiFi.RSSI()) + ",\"up\":" + String(millis() / 1000) + ",\"heap\":" + String(ESP.getFreeHeap()) +
+           ",\"minHeap\":" + String(ESP.getMinFreeHeap()) + "}";
   }
 
  private:
-  WebServer &server_;
+  Settings &settings_;
   WifiLink &net_;
   Auth &auth_;
-  std::function<bool()> remoteOnline_;
+  std::unique_ptr<WebServer> server_;
+  std::function<bool()> allowed_;
+  std::function<void()> signOutAll_;
+  String version_;
+
+  bool homeMode() const { return settings_.done && settings_.mode == Settings::Mode::Home; }
+
+  void addPasswordRoutes() {
+    server_->on("/api/login", HTTP_POST, [this] { login(); });
+    server_->on("/api/logout", HTTP_POST, [this] { logout(); });
+    server_->on("/api/logout-all", HTTP_POST, [this] { if (allowedOr401()) logoutAll(); });
+    server_->on("/api/password/change", HTTP_POST, [this] { if (allowedOr401()) changePassword(); });
+  }
 
   void sendPage() {
     if (foreignHost()) return notFound();
-    File page = LittleFS.open(pageFor());
-    if (!page) return (void)server_.send(503, "text/plain", "Web files missing: run ./upload-fs.sh");
-    server_.sendHeader("Cache-Control", "no-cache");
-    server_.streamFile(page, "text/html");
+    String path = pageFor();
+    File page = LittleFS.open(LittleFS.exists(path + ".gz") ? path + ".gz" : path);
+    if (!page) return (void)server_->send(503, "text/plain", "Web files missing: run ./upload-fs.sh");
+    server_->sendHeader("Cache-Control", "no-cache");
+    server_->streamFile(page, "text/html");
     page.close();
   }
 
-  const char *pageFor() {
-    if (net_.inSetup() || !auth_.hasPassword()) return "/setup.html";
-    return signedIn() ? "/index.html" : "/login.html";
+  String pageFor() {
+    if (!settings_.done) return "/setup.html";
+    if (settings_.anywhere()) return "/index.html";
+    return allowed() ? "/index.html" : "/login.html";
   }
 
-  bool signedIn() { return auth_.signedIn(server_.header("Cookie")); }
+  bool allowed() { return allowed_ && allowed_(); }
 
-  bool allowed() {
-    if (signedIn()) return true;
+  bool allowedOr401() {
+    if (allowed()) return true;
     sendJson(401, "{\"error\":\"Sign in first\"}");
     return false;
   }
 
   void sendAuth() {
-    String out = "{\"password\":" + String(auth_.hasPassword() ? "true" : "false") + ",\"session\":" +
-                 (signedIn() ? "true" : "false") + ",\"setup\":" + (net_.inSetup() ? "true" : "false") + "}";
-    sendJson(200, out);
-  }
-
-  // Only once: after that the password is changed by a hardware reset.
-  void createPassword() {
-    if (auth_.hasPassword()) return sendJson(403, "{\"error\":\"A password is already set\"}");
-    String pass = server_.arg("pass");
-    if (pass.length() < 8 || pass.length() > 64) return sendJson(400, "{\"error\":\"Use at least 8 characters\"}");
-    server_.sendHeader("Set-Cookie", Auth::cookieFor(auth_.setPassword(pass)));
-    sendJson(200, "{}");
+    const char *mode = !settings_.done ? "setup" : settings_.anywhere() ? "anywhere" : "home";
+    sendJson(200, String("{\"mode\":\"") + mode + "\",\"session\":" + (allowed() ? "true" : "false") + "}");
   }
 
   void login() {
-    String token;
-    switch (auth_.login(server_.arg("pass"), token)) {
-      case Auth::Login::Ok:
-        server_.sendHeader("Set-Cookie", Auth::cookieFor(token));
+    switch (auth_.check(server_->arg("pass"))) {
+      case Auth::Check::Ok:
+        server_->sendHeader("Set-Cookie", Auth::cookieFor(auth_.newSession()));
         return sendJson(200, "{}");
-      case Auth::Login::Wrong:
-        return sendJson(401, "{\"error\":\"Wrong password\"}");
-      case Auth::Login::Locked:
-        return sendJson(429, "{\"error\":\"Too many tries\",\"wait\":" + String(auth_.lockedFor()) + "}");
+      case Auth::Check::Wrong: return sendJson(401, "{\"error\":\"Wrong password\"}");
+      case Auth::Check::Locked: return locked();
     }
   }
 
   void logout() {
-    auth_.logout(server_.header("Cookie"));
-    server_.sendHeader("Set-Cookie", Auth::clearCookie());
+    auth_.logout(server_->header("Cookie"));
+    server_->sendHeader("Set-Cookie", Auth::clearCookie());
     sendJson(200, "{}");
   }
 
+  void logoutAll() {
+    auth_.logoutAll();
+    if (signOutAll_) signOutAll_();
+    server_->sendHeader("Set-Cookie", Auth::clearCookie());
+    sendJson(200, "{}");
+  }
+
+  // Other browsers are signed out; this one gets a new session.
+  void changePassword() {
+    String pass = server_->arg("pass");
+    if (pass.length() < 8 || pass.length() > 64) return sendJson(400, "{\"error\":\"Use at least 8 characters\"}");
+    switch (auth_.check(server_->arg("current"))) {
+      case Auth::Check::Ok: break;
+      case Auth::Check::Wrong: return sendJson(401, "{\"error\":\"Wrong password\"}");
+      case Auth::Check::Locked: return locked();
+    }
+    if (signOutAll_) signOutAll_();
+    server_->sendHeader("Set-Cookie", Auth::cookieFor(auth_.setPassword(pass)));
+    sendJson(200, "{}");
+  }
+
+  void locked() { sendJson(429, "{\"error\":\"Too many tries\",\"wait\":" + String(auth_.lockedFor()) + "}"); }
+
   void sendScan() {
-    if (server_.hasArg("fresh")) net_.startScan();
+    if (server_->hasArg("fresh")) net_.startScan();
     String out = "{\"scanning\":" + String(net_.scanning() ? "true" : "false") + ",\"networks\":[";
     bool first = true;
     for (const auto &found : net_.found()) {
       if (!first) out += ",";
       first = false;
-      out += "{\"ssid\":" + jsonStr(found.ssid) + ",\"rssi\":" + String(found.rssi) +
-             ",\"lock\":" + (found.lock ? "true" : "false") + "}";
+      out += "{\"ssid\":" + Json::str(found.ssid) + ",\"rssi\":" + String(found.rssi) + ",\"lock\":" + (found.lock ? "true" : "false") + "}";
     }
     sendJson(200, out + "]}");
   }
 
   void startJoin() {
-    String ssid = server_.arg("ssid"), pass = server_.arg("pass");
+    String ssid = server_->arg("ssid"), pass = server_->arg("pass");
     if (ssid.isEmpty() || ssid.length() > 32) return sendJson(400, "{\"error\":\"Bad network name\"}");
     if (!pass.isEmpty() && (pass.length() < 8 || pass.length() > 63)) return sendJson(400, "{\"error\":\"Password must be 8 to 63 characters\"}");
     net_.join(ssid, pass);
@@ -130,46 +170,36 @@ class WebUi {
 
   void sendJoin() {
     static const char *STATES[] = {"idle", "joining", "joined", "failed"};
-    String out = "{\"state\":\"" + String(STATES[(int)net_.joinState()]) + "\",\"ssid\":" + jsonStr(net_.joinSsid()) +
-                 ",\"reason\":" + jsonStr(net_.failReason()) + ",\"ip\":" + jsonStr(ip()) +
-                 ",\"host\":" + jsonStr(String(net_.host()) + ".local") + "}";
-    sendJson(200, out);
+    sendJson(200, "{\"state\":\"" + String(STATES[(int)net_.joinState()]) + "\",\"ssid\":" + Json::str(net_.joinSsid()) +
+                      ",\"reason\":" + Json::str(net_.failReason()) + ",\"ip\":" + Json::str(net_.ip()) +
+                      ",\"host\":" + Json::str(String(net_.host()) + ".local") + "}");
   }
 
   // On the hotspot every unknown URL goes to our page, so phones show it as a captive portal.
   void notFound() {
-    if (!net_.hotspotUp()) return (void)server_.send(404, "text/plain", "Not found");
-    server_.sendHeader("Location", "http://192.168.4.1/");
-    server_.send(302, "text/html", "<a href=\"http://192.168.4.1/\">Set up tiny-kvm</a>");
+    if (!net_.hotspotUp()) return (void)server_->send(404, "text/plain", "Not found");
+    server_->sendHeader("Location", "http://192.168.4.1/");
+    server_->send(302, "text/html", "<a href=\"http://192.168.4.1/\">Set up tiny-kvm</a>");
   }
 
   // On the hotspot, a request for any other site is a phone or browser looking for the
   // internet. Send it to our page, like any captive portal.
   bool foreignHost() {
     if (!net_.hotspotUp()) return false;
-    String host = server_.hostHeader();
+    String host = server_->hostHeader();
     return host != "192.168.4.1" && host != String(net_.host()) + ".local";
   }
 
-  void sendJson(int code, const String &body) {
-    server_.sendHeader("Cache-Control", "no-store");
-    server_.send(code, "application/json", body);
+  // upload-fs.sh writes a build id to /version.
+  static String readVersion() {
+    File f = LittleFS.open("/version");
+    String v = f ? f.readString() : String(millis());
+    v.trim();
+    return v;
   }
 
-  static String ip() { return WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : ""; }
-
-  static String jsonStr(const String &s) {
-    String out = "\"";
-    for (char c : s) {
-      if (c == '"' || c == '\\') out += '\\';
-      if ((uint8_t)c < 0x20) {
-        char esc[7];
-        snprintf(esc, sizeof(esc), "\\u%04x", c);
-        out += esc;
-        continue;
-      }
-      out += c;
-    }
-    return out + "\"";
+  void sendJson(int code, const String &body) {
+    server_->sendHeader("Cache-Control", "no-store");
+    server_->send(code, "application/json", body);
   }
 };

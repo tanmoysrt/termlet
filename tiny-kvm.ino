@@ -1,37 +1,64 @@
 #include <WiFi.h>
-#include <WebServer.h>
+#include "Settings.h"
 #include "Auth.h"
 #include "WifiLink.h"
 #include "SerialBridge.h"
 #include "WebUi.h"
 #include "Tunnel.h"
+#include "RelayDeploy.h"
+#include "SetupApi.h"
+#include "ResetButton.h"
 
 const char *HOSTNAME = "tiny-kvm";
 const char *HOTSPOT = "tiny-kvm-1.0";
 const int LED_PIN = 2;
+const int RESET_PIN = 0;
 const unsigned long TARGET_BAUD = 115200;
+const uint16_t TERMINAL_PORT = 81;
 
-WebServer server(80);
-WifiLink net(HOSTNAME, HOTSPOT, LED_PIN);
+Settings settings;
 Auth auth;
-WebUi web(server, net, auth);
-SerialBridge bridge(81);
+WifiLink net(settings, HOSTNAME, HOTSPOT, LED_PIN);
+SerialBridge bridge;
+WebUi web(settings, net, auth);
 Tunnel tunnel;
+RelayDeploy deploy;
+SetupApi setupApi(settings, net, auth, deploy, tunnel);
+ResetButton button(RESET_PIN, LED_PIN);
 
+// One way in at a time:
+//   setup     hotspot + LAN web page, guarded by the setup claim; the relay only while adding a passkey
+//   home      LAN web page with a password, terminals on port 81
+//   anywhere  the relay only; the web page listens on loopback for the tunnel
 // Serial is the target's console: never log to it.
 void setup() {
+  settings.begin();
   auth.begin();
-  net.begin();
-  bridge.onControl([](const String &msg) { return web.control(msg); });
-  bridge.requireCookie([](const String &cookies) { return auth.signedIn(cookies); });
-  bridge.onOutput([](const uint8_t *data, size_t len) { tunnel.feed(data, len); });
+  button.begin();
+  bool anywhere = settings.done && settings.anywhere();
+  bool home = settings.done && !settings.anywhere();
+  net.begin(!anywhere);
   bridge.begin(TARGET_BAUD);
-  web.showRemote([] { return tunnel.online(); });
-  web.begin();
-  tunnel.begin({
+  bridge.onOutput([](const uint8_t *data, size_t len) { tunnel.feed(data, len); });
+
+  if (!settings.done) {
+    web.begin(false, [] { return setupApi.holds(); });
+    setupApi.begin(web.server(), startTunnel);
+  } else if (home) {
+    web.begin(false, [] { return auth.signedIn(web.server().header("Cookie")); });
+    bridge.serve(TERMINAL_PORT, [](const String &msg) { return web.control(msg); },
+                 [](const String &cookies) { return auth.signedIn(cookies); });
+    web.onSignOutAll([] { bridge.dropClients(); });
+  } else {
+    web.begin(true, [] { return true; });
+  }
+  if (settings.anywhere() && !settings.relayHost.isEmpty()) startTunnel();
+}
+
+void startTunnel() {
+  tunnel.start(settings.relayHost, settings.relayToken, {
       [](const String &msg) { return web.control(msg); },
-      [](const String &cookies) { return auth.signedIn(cookies); },
-      [](uint8_t *out, size_t cap) { return bridge.history(out, cap); },
+      [](size_t from, uint8_t *out, size_t cap) { return bridge.readHistory(from, out, cap); },
       [](const uint8_t *data, size_t len) { bridge.write(data, len); },
   });
 }
@@ -39,7 +66,11 @@ void setup() {
 void loop() {
   net.loop();
   web.loop();
-  bridge.setEnabled(!net.hotspotUp());  // never expose the console on the open hotspot
   bridge.loop();
-  tunnel.setReady(WiFi.status() == WL_CONNECTED && !net.hotspotUp());
+  if (!settings.done) setupApi.loop();
+  tunnel.setReady(net.online());
+  if (button.held()) {
+    settings.resetSetup();
+    ESP.restart();
+  }
 }

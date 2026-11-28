@@ -13,7 +13,32 @@ const I = {
   copy: svg('<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/>'),
   out: svg('<path d="M9.5 3H4.5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h5M7 8h6.5M11 5.5L13.5 8 11 10.5"/>'),
   swap: svg('<path d="M3 5.5h9.5M10 3l2.5 2.5L10 8M13 10.5H3.5M6 8l-2.5 2.5L6 13"/>'),
+  home: svg('<path d="M2.5 7.5L8 3l5.5 4.5"/><path d="M4 6.5v6.5h8V6.5"/><path d="M6.8 13v-3h2.4v3"/>'),
+  globe: svg('<circle cx="8" cy="8" r="5.8"/><path d="M2.2 8h11.6M8 2.2c1.7 1.6 2.5 3.6 2.5 5.8S9.7 12.2 8 13.8C6.3 12.2 5.5 10.2 5.5 8S6.3 3.8 8 2.2z"/>'),
+  finger: svg('<path d="M4.2 11.5c.6-1 .8-2.1.8-3.5a3 3 0 0 1 6 0c0 1.2-.1 2.4-.4 3.5"/><path d="M8 8c0 2-.4 3.8-1.3 5.3M3 6.2A5.5 5.5 0 0 1 13.3 6.6M13.4 9.5c-.1 1.3-.4 2.5-.8 3.5"/>'),
+  ext: svg('<path d="M9.5 2.5h4v4M13.5 2.5L7.5 8.5M11.5 9.5v3a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1h3"/>'),
+  x: svg('<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>'),
+  phone: svg('<rect x="4.5" y="1.8" width="7" height="12.4" rx="1.5"/><path d="M7.3 12h1.4"/>'),
+  laptop: svg('<rect x="3" y="3.5" width="10" height="7" rx="1"/><path d="M1.5 12.5h13"/>'),
 };
+
+const LOGO = '<svg class="logo" viewBox="0 0 512 512" role="img" aria-label="tiny-kvm"><rect class="tile" width="512" height="512" rx="104"/><path class="mark" d="M148 164 L244 256 L148 348"/><path class="go" d="M288 348 H372"/></svg>';
+
+// A key/value row with an optional copy button, as in the console menu and on Setup complete.
+function kvRow(k, v, copy) {
+  const act = copy ? `<button class="btn icon ghost" data-copy="${esc(copy)}" aria-label="Copy ${k}">${I.copy}</button>` : "";
+  return `<div class="item"><div class="row"><span class="k">${k}</span><span class="v">${v}</span><span class="act">${act}</span></div></div>`;
+}
+
+// Copy buttons anywhere under el: copy, then show a check for a moment.
+function bindCopy(el) {
+  el.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-copy]");
+    if (!btn || !copyText(btn.dataset.copy)) return;
+    btn.innerHTML = I.check;
+    setTimeout(() => (btn.innerHTML = I.copy), 1200);
+  });
+}
 
 function wifi(rssi) {
   const n = rssi >= -55 ? 3 : rssi >= -67 ? 2 : rssi >= -78 ? 1 : 0;
@@ -32,11 +57,15 @@ async function post(path, data) {
 }
 
 const Net = {
-  // An error status (such as 503 from the relay when the board is offline) is a failure, not "signed out".
-  auth: () => fetch("/api/auth").then((r) => (r.ok ? r.json() : Promise.reject(new Error(r.status)))),
-  createPassword: (pass) => post("/api/password", { pass }),
+  // 401 means signed out (through the relay too). Other errors, such as 503 from the relay
+  // while the board is offline, are failures to retry.
+  auth: () => fetch("/api/auth").then((r) => (r.status === 401 ? { session: false } : r.ok ? r.json() : Promise.reject(new Error(r.status)))),
   login: (pass) => post("/api/login", { pass }),
   logout: () => post("/api/logout", {}),
+  logoutAll: () => post("/api/logout-all", {}),
+  changePassword: (current, pass) => post("/api/password/change", { current, pass }),
+  setup: () => fetch("/api/setup").then((r) => r.json()),
+  setupPost: (what, data = {}) => post(`/api/setup/${what}`, data),
 
   async scan(fresh) {
     const res = await fetch(`/api/scan${fresh ? "?fresh=1" : ""}`);
@@ -75,6 +104,18 @@ const Net = {
     }
   },
 };
+
+// Load a script once, when a page needs it.
+function loadScript(src) {
+  if (document.querySelector(`script[src="${src}"]`)) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = src;
+    s.onload = resolve;
+    s.onerror = reject;
+    document.head.append(s);
+  });
+}
 
 // The page is plain HTTP, so navigator.clipboard is not there. execCommand still works.
 function copyText(text) {

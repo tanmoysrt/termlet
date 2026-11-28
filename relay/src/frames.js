@@ -5,9 +5,10 @@ export const T = {
   HTTP_OPEN: 1, // relay -> board: open a loopback connection to port 80
   DATA: 2, // both ways: raw HTTP bytes of a stream
   CLOSE: 3, // both ways: the stream is done; payload is an optional reason
-  TERM_OPEN: 4, // relay -> board: a browser opened the terminal; payload is its Cookie header
+  TERM_OPEN: 4, // relay -> board: a signed-in browser opened the terminal
   TERM_BIN: 5, // both ways: terminal bytes
   TERM_TEXT: 6, // both ways: control messages (latency pings and replies)
+  CONTROL: 7, // both ways, stream 0: setup messages as JSON (see Relay.control)
 };
 
 export const FIRST_HTTP_STREAM = 1024;

@@ -1,62 +1,73 @@
 #pragma once
 #include <Arduino.h>
 #include <NetworkClient.h>
-#include <Preferences.h>
 #include <WebSocketsClient.h>
+#include <cJSON.h>
 #include <freertos/stream_buffer.h>
 #include <atomic>
 #include <functional>
-#include <memory>
-
-#if __has_include("remote_secret.h")
-#include "remote_secret.h"  // RELAY_HOST and RELAY_TOKEN, written by relay/board-config.sh; not in git
-#endif
+#include <mutex>
 
 // The Mozilla CA bundle from the core, to check the relay's certificate.
 extern const uint8_t CA_BUNDLE_START[] asm("_binary_x509_crt_bundle_start");
 extern const uint8_t CA_BUNDLE_END[] asm("_binary_x509_crt_bundle_end");
 
-// Remote access through the Cloudflare relay in relay/. The board keeps one outbound wss
-// connection, and browser requests arrive on it as streams. HTTP streams are piped to this
-// board's own web server over loopback. Terminal streams are attached to the serial console.
-// It runs in its own task, so a slow or broken internet link never stalls the local console.
-// Frames are [type u8][stream u16 big endian][payload], as in relay/src/frames.js.
+// "From anywhere" mode: one outbound wss connection to the relay (relay/), which signs people in
+// with passkeys and sends only signed-in traffic here. Browser requests arrive as streams.
+// HTTP streams are piped to this board's own web server over loopback; terminal streams are
+// attached to the serial console. It runs in its own task, so a slow internet link never stalls
+// the console. Frames are [type u8][stream u16 big endian][payload], as in relay/src/frames.js.
 class Tunnel {
  public:
   struct Hooks {
-    std::function<String(const String &)> control;     // reply to a page's control message
-    std::function<bool(const String &)> signedIn;      // check a Cookie header
-    std::function<size_t(uint8_t *, size_t)> history;  // copy the console history, return its length
-    std::function<void(const uint8_t *, size_t)> input;  // keys for the target
+    std::function<String(const String &)> control;               // reply to a page's control message
+    std::function<size_t(size_t, uint8_t *, size_t)> history;    // SerialBridge::readHistory
+    std::function<void(const uint8_t *, size_t)> input;          // keys for the target
   };
 
-  void begin(const Hooks &hooks) {
+  // What the relay said during setup. Read with setup().
+  struct Setup {
+    String code;              // for "Add a passkey"
+    unsigned long until = 0;  // millis() when the code expires
+    String passkey;           // set once the first passkey is added
+    bool reset = false;       // the relay forgot an earlier setup
+  };
+
+  void start(const String &host, const String &token, const Hooks &hooks) {
+    if (output_) return;
+    host_ = host;
+    token_ = token;
     hooks_ = hooks;
-    loadConfig();
-    if (host_.isEmpty() || token_.isEmpty()) return;
     output_ = xStreamBufferCreate(OUTPUT_BUFFER, 1);
-    xTaskCreate([](void *self) { static_cast<Tunnel *>(self)->run(); }, "tunnel", 10240, this, 1, nullptr);
+    xTaskCreate([](void *self) { static_cast<Tunnel *>(self)->run(); }, "tunnel", STACK, this, 1, nullptr);
   }
 
-  // From the loop task: connect only on Wi-Fi with the setup hotspot down.
+  // From the loop task. ready: Wi-Fi is up.
   void setReady(bool ready) { ready_ = ready; }
+  bool online() const { return online_; }
 
-  // From the loop task: console output for the remote terminals.
+  // Console output for the remote terminals.
   void feed(const uint8_t *data, size_t len) {
     if (output_ && terminals_ > 0) xStreamBufferSend(output_, data, len, 0);
   }
 
-  bool online() const { return online_; }
+  // Setup: make the relay forget earlier passkeys, then ask it for a code.
+  void askReset() { wantReset_ = true; }
+  void askCode() { wantCode_ = true; }
+
+  Setup setup() {
+    std::lock_guard<std::mutex> hold(setupLock_);
+    return setup_;
+  }
 
  private:
-  enum : uint8_t { HTTP_OPEN = 1, DATA, CLOSE, TERM_OPEN, TERM_BIN, TERM_TEXT };
+  enum : uint8_t { HTTP_OPEN = 1, DATA, CLOSE, TERM_OPEN, TERM_BIN, TERM_TEXT, CONTROL };
+  static constexpr uint32_t STACK = 8192;
   static constexpr uint16_t FIRST_HTTP_STREAM = 1024;
   static constexpr int MAX_HTTP = 4;
   static constexpr int MAX_TERMINALS = 4;
   static constexpr size_t CHUNK = 1024;  // payload per frame; under 1400 the library masks a copy
   static constexpr size_t OUTPUT_BUFFER = 4096;
-  static constexpr size_t HISTORY = 8192;
-  static constexpr unsigned long RETRY_MS = 10000;
 
   struct HttpStream {
     uint16_t id = 0;
@@ -66,12 +77,15 @@ class Tunnel {
     long left = -1;  // body bytes still to come; -1 when unknown
   };
 
-  Hooks hooks_;
   String host_, token_;
+  Hooks hooks_;
   WebSocketsClient ws_;
   StreamBufferHandle_t output_ = nullptr;
-  std::atomic<bool> ready_{false}, online_{false};
+  std::atomic<bool> ready_{false}, online_{false}, wantReset_{false}, wantCode_{false};
   std::atomic<int> terminals_{0};
+  bool resetSent_ = false;
+  std::mutex setupLock_;
+  Setup setup_;
   HttpStream http_[MAX_HTTP];
   uint16_t terms_[MAX_TERMINALS] = {0};
   uint8_t tx_[3 + CHUNK];
@@ -80,13 +94,14 @@ class Tunnel {
     ws_.onEvent([this](WStype_t type, uint8_t *data, size_t len) { onEvent(type, data, len); });
     ws_.setExtraHeaders(("Authorization: Bearer " + token_).c_str());
     ws_.beginSslWithBundle(host_.c_str(), 443, "/_board", CA_BUNDLE_START, CA_BUNDLE_END - CA_BUNDLE_START, "");
-    ws_.setReconnectInterval(RETRY_MS);
+    ws_.setReconnectInterval(10000);
     ws_.enableHeartbeat(15000, 5000, 2);
     for (;;) {
       if (ready_) {
         ws_.loop();
         pumpHttp();
         pumpOutput();
+        sendSetup();
       } else if (online_) {
         ws_.disconnect();
       }
@@ -98,6 +113,7 @@ class Tunnel {
     if (type == WStype_CONNECTED) online_ = true;
     if (type == WStype_DISCONNECTED) {
       online_ = false;
+      resetSent_ = false;
       dropAll();
     }
     if (type == WStype_BIN && len >= 3) frame(data[0], (data[1] << 8) | data[2], data + 3, len - 3);
@@ -109,10 +125,41 @@ class Tunnel {
       case HTTP_OPEN: return openHttp(id);
       case DATA: if (s) s->client.write(data, len); return;
       case CLOSE: return s ? closeHttp(*s, false) : closeTerminal(id);
-      case TERM_OPEN: return openTerminal(id, String((const char *)data, len));
+      case TERM_OPEN: return openTerminal(id);
       case TERM_BIN: if (isTerminal(id)) hooks_.input(data, len); return;
       case TERM_TEXT: if (isTerminal(id)) reply(id, String((const char *)data, len)); return;
+      case CONTROL: return fromRelay(String((const char *)data, len));
     }
+  }
+
+  // Setup messages, one at a time: the reset first, then a code.
+  void sendSetup() {
+    if (!online_) return;
+    if (wantReset_) {
+      if (!resetSent_) sendText(CONTROL, 0, "{\"cmd\":\"reset\"}");
+      resetSent_ = true;
+      return;
+    }
+    if (wantCode_.exchange(false)) sendText(CONTROL, 0, "{\"cmd\":\"code\"}");
+  }
+
+  void fromRelay(const String &text) {
+    cJSON *msg = cJSON_Parse(text.c_str());
+    if (!msg) return;
+    const char *event = cJSON_GetStringValue(cJSON_GetObjectItem(msg, "event"));
+    const char *code = cJSON_GetStringValue(cJSON_GetObjectItem(msg, "code"));
+    std::lock_guard<std::mutex> hold(setupLock_);
+    if (code) {
+      setup_.code = code;
+      setup_.until = millis() + 1000UL * cJSON_GetNumberValue(cJSON_GetObjectItem(msg, "ttl"));
+    } else if (event && !strcmp(event, "reset")) {
+      setup_.reset = true;
+      wantReset_ = false;
+    } else if (event && !strcmp(event, "enrolled")) {
+      const char *name = cJSON_GetStringValue(cJSON_GetObjectItem(msg, "name"));
+      setup_.passkey = name ? name : "Passkey";
+    }
+    cJSON_Delete(msg);
   }
 
   // HTTP: one loopback connection to port 80 for each stream.
@@ -174,9 +221,8 @@ class Tunnel {
     return nullptr;
   }
 
-  // Terminals: the same checks as the local WebSocket on port 81.
-  void openTerminal(uint16_t id, const String &cookie) {
-    if (!hooks_.signedIn(cookie)) return sendText(CLOSE, id, "Sign in first");
+  // Terminals: the relay signed the browser in already.
+  void openTerminal(uint16_t id) {
     uint16_t *slot = findTerminal(0);
     if (!slot) return sendText(CLOSE, id, "Too many terminals");
     *slot = id;
@@ -201,14 +247,8 @@ class Tunnel {
   }
 
   void sendHistory(uint16_t id) {
-    std::unique_ptr<uint8_t[]> buf(new (std::nothrow) uint8_t[HISTORY]);
-    if (!buf) return;
-    size_t len = hooks_.history(buf.get(), HISTORY);
-    for (size_t at = 0; at < len; at += CHUNK) {
-      size_t n = min(CHUNK, len - at);
-      memcpy(tx_ + 3, buf.get() + at, n);
-      send(TERM_BIN, id, n);
-    }
+    size_t n;
+    for (size_t at = 0; (n = hooks_.history(at, tx_ + 3, CHUNK)) > 0; at += n) send(TERM_BIN, id, n);
   }
 
   void pumpOutput() {
@@ -244,18 +284,5 @@ class Tunnel {
     tx_[1] = id >> 8;
     tx_[2] = id & 0xff;
     ws_.sendBIN(tx_, len + 3);
-  }
-
-  // Saved settings win over the build-time defaults.
-  void loadConfig() {
-    Preferences prefs;
-    prefs.begin("tiny-kvm", true);
-    host_ = prefs.getString("relay_host", "");
-    token_ = prefs.getString("relay_token", "");
-    prefs.end();
-#if defined(RELAY_HOST) && defined(RELAY_TOKEN)
-    if (host_.isEmpty()) host_ = RELAY_HOST;
-    if (token_.isEmpty()) token_ = RELAY_TOKEN;
-#endif
   }
 };

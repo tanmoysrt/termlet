@@ -2,13 +2,12 @@
 #include <WiFi.h>
 #include <DNSServer.h>
 #include <ESPmDNS.h>
-#include <Preferences.h>
 #include <vector>
 #include <algorithm>
+#include "Settings.h"
 
-// Joins the saved Wi-Fi network. A board with no saved network is in setup mode: it opens a
-// hotspot where a phone picks one. Once a network is saved the board keeps retrying it and
-// never goes back to setup on its own.
+// Joins the saved Wi-Fi network and keeps retrying it. Until setup is done the board also
+// opens a hotspot, where a phone runs setup.
 class WifiLink {
  public:
   struct Found {
@@ -18,20 +17,21 @@ class WifiLink {
   };
   enum class Join { Idle, Joining, Joined, Failed };
 
-  WifiLink(const char *host, const char *apSsid, int ledPin) : host_(host), apSsid_(apSsid), led_(ledPin) {}
+  WifiLink(Settings &settings, const char *host, const char *apSsid, int ledPin)
+      : settings_(settings), host_(host), apSsid_(apSsid), led_(ledPin) {}
 
-  void begin() {
+  // http: whether to announce the web page over mDNS (not when it only listens on loopback).
+  void begin(bool http) {
     pinMode(led_, OUTPUT);
     WiFi.persistent(false);  // credentials live in our own NVS namespace
     WiFi.onEvent([this](WiFiEvent_t, WiFiEventInfo_t info) { reason_ = info.wifi_sta_disconnected.reason; },
                   ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
-    loadSaved();
-    setup_ = ssid_.isEmpty();
-    WiFi.mode(setup_ ? WIFI_AP_STA : WIFI_STA);
+    http_ = http;
+    WiFi.mode(settings_.done ? WIFI_STA : WIFI_AP_STA);
     WiFi.setHostname(host_);
     WiFi.setSleep(false);  // modem sleep adds ~100 ms to every keystroke
-    if (setup_) startHotspot();
-    else connectSaved();
+    if (!settings_.done) startHotspot();
+    if (!settings_.ssid.isEmpty()) connectSaved();
     startMdns();
   }
 
@@ -43,8 +43,14 @@ class WifiLink {
     blink();
   }
 
-  bool inSetup() const { return setup_; }
   bool hotspotUp() const { return apUp_; }
+  bool online() const { return WiFi.status() == WL_CONNECTED; }
+  String ip() const { return online() ? WiFi.localIP().toString() : ""; }
+
+  // Setup finished: the hotspot closes after the setup page has shown it.
+  void finishSetup() {
+    if (apUp_) stopHotspotAt_ = millis() + HOTSPOT_AFTER_SETUP_MS;
+  }
   const char *host() const { return host_; }
 
   void startScan() {
@@ -75,16 +81,15 @@ class WifiLink {
   const String &failReason() const { return failReason_; }
 
  private:
-  static const unsigned long JOIN_MS = 15000;
-  static const unsigned long RETRY_MS = 10000;
-  static const unsigned long HOTSPOT_AFTER_JOIN_MS = 30000;
+  static constexpr unsigned long JOIN_MS = 15000;
+  static constexpr unsigned long RETRY_MS = 10000;
+  static constexpr unsigned long HOTSPOT_AFTER_SETUP_MS = 8000;
 
+  Settings &settings_;
   const char *host_, *apSsid_;
   int led_;
-  Preferences prefs_;
   DNSServer dns_;
-  String ssid_, pass_;
-  bool setup_ = false, apUp_ = false;
+  bool apUp_ = false, http_ = true;
   unsigned long lastRetry_ = 0, stopHotspotAt_ = 0;
 
   std::vector<Found> found_;
@@ -95,23 +100,9 @@ class WifiLink {
   bool begun_ = false;
   volatile uint8_t reason_ = 0;
 
-  void loadSaved() {
-    prefs_.begin("tiny-kvm", true);
-    ssid_ = prefs_.getString("ssid", "");
-    pass_ = prefs_.getString("pass", "");
-    prefs_.end();
-  }
-
-  void save(const String &ssid, const String &pass) {
-    prefs_.begin("tiny-kvm", false);
-    prefs_.putString("ssid", ssid);
-    prefs_.putString("pass", pass);
-    prefs_.end();
-  }
-
   void connectSaved() {
     WiFi.setAutoReconnect(true);
-    WiFi.begin(ssid_.c_str(), pass_.isEmpty() ? nullptr : pass_.c_str());
+    WiFi.begin(settings_.ssid.c_str(), settings_.pass.isEmpty() ? nullptr : settings_.pass.c_str());
   }
 
   // An open hotspot. Our own address is the DNS server and answers every name,
@@ -137,7 +128,7 @@ class WifiLink {
   void startMdns() {
     MDNS.end();
     MDNS.begin(host_);
-    MDNS.addService("http", "tcp", 80);
+    if (http_) MDNS.addService("http", "tcp", 80);
   }
 
   void startPendingJoin() {
@@ -156,22 +147,18 @@ class WifiLink {
   }
 
   void joined() {
-    save(joinSsid_, joinPass_);
-    ssid_ = joinSsid_;
-    pass_ = joinPass_;
+    settings_.saveWifi(joinSsid_, joinPass_);
     state_ = Join::Joined;
-    setup_ = false;
     WiFi.setAutoReconnect(true);
     startMdns();
-    if (apUp_) stopHotspotAt_ = millis() + HOTSPOT_AFTER_JOIN_MS;  // time for the setup page to show the result
   }
 
-  // A failed join from setup stays in setup; one from the console goes back to the saved network.
+  // A failed join goes back to the saved network, if there is one.
   void failed(bool timedOut) {
     failReason_ = wrongPassword() ? "Wrong password" : timedOut ? "Could not connect" : "Network not found";
     state_ = Join::Failed;
     WiFi.disconnect();
-    if (!setup_) connectSaved();
+    if (!settings_.ssid.isEmpty()) connectSaved();
   }
 
   bool wrongPassword() const {
@@ -184,7 +171,7 @@ class WifiLink {
   }
 
   void keepConnected() {
-    if (setup_ || state_ == Join::Joining || WiFi.status() == WL_CONNECTED) return;
+    if (settings_.ssid.isEmpty() || state_ == Join::Joining || WiFi.status() == WL_CONNECTED) return;
     if (millis() - lastRetry_ < RETRY_MS) return;
     lastRetry_ = millis();
     WiFi.reconnect();
@@ -193,7 +180,7 @@ class WifiLink {
   // Solid: online. Slow blink: setup hotspot. Fast blink: looking for the saved network.
   void blink() {
     bool on = WiFi.status() == WL_CONNECTED;
-    if (setup_) on = (millis() / 500) % 2;
+    if (apUp_) on = (millis() / 500) % 2;
     else if (!on) on = (millis() / 125) % 2;
     digitalWrite(led_, on);
   }

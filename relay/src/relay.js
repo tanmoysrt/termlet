@@ -1,18 +1,22 @@
 import { DurableObject } from "cloudflare:workers";
 import { T, FIRST_HTTP_STREAM, encode, decode, dataFrames } from "./frames.js";
 import { requestBytes, ResponseReader } from "./http1.js";
+import { Auth, json } from "./auth.js";
+import { signInPage, addPasskeyPage, offlinePage } from "./pages.js";
 
 const HTTP_TIMEOUT_MS = 20000;
 // The board's web server answers one request at a time. Keep a few in flight, queue the rest.
 const MAX_HTTP_STREAMS = 4;
+const MAX_BODY = 16 * 1024;
 const OFFLINE = "tiny-kvm is offline";
 
 // One board and the browsers that talk to it. The board and each terminal are hibernatable
-// WebSockets: the board's socket has the tag "board", terminals have "term" and their stream id
-// in the attachment. Pending HTTP requests live in memory; they keep the object awake.
+// WebSockets: the board's socket has the tag "board", terminals have "term", their stream id and
+// session in the attachment. Pending HTTP requests live in memory; they keep the object awake.
 export class Relay extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
+    this.auth = new Auth(ctx.storage, this);
     this.http = new Map();
     this.active = 0;
     this.waiting = [];
@@ -22,9 +26,20 @@ export class Relay extends DurableObject {
   async fetch(req) {
     const url = new URL(req.url);
     if (url.pathname === "/_board") return this.acceptBoard();
+    if (url.pathname.startsWith("/_auth/")) return this.auth.handle(req, url);
+    const session = await this.auth.session(req);
+    if (!session) return this.signedOut(req, url);
     if (!this.board()) return offline(url);
-    if (url.pathname === "/ws") return this.openTerminal(req);
+    if (url.pathname === "/ws") return this.openTerminal(req, url, session);
     return this.proxy(req, url);
+  }
+
+  // Pages get the sign-in page, or Add a passkey while there is none yet. Everything else gets 401.
+  async signedOut(req, url) {
+    const wantsPage = req.method === "GET" && !url.pathname.startsWith("/api/") && url.pathname !== "/ws";
+    if (!wantsPage) return json({ error: "Sign in first" }, 401);
+    const add = url.pathname === "/add" || !(await this.auth.hasPasskeys());
+    return html(add ? addPasskeyPage() : signInPage());
   }
 
   // A new board connection replaces the old one: the board rebooted or reconnected.
@@ -36,18 +51,21 @@ export class Relay extends DurableObject {
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  openTerminal(req) {
+  openTerminal(req, url, session) {
     if (req.headers.get("Upgrade") !== "websocket") return new Response("Expected a WebSocket", { status: 426 });
+    if (req.headers.get("Origin") !== url.origin) return new Response("Bad origin", { status: 403 });
     const id = this.freeTerminalId();
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server, ["term"]);
-    server.serializeAttachment({ id });
-    this.board().send(encode(T.TERM_OPEN, id, req.headers.get("Cookie") || ""));
+    server.serializeAttachment({ id, session: session.key });
+    this.board().send(encode(T.TERM_OPEN, id));
     return new Response(null, { status: 101, webSocket: client });
   }
 
   async proxy(req, url) {
+    if (Number(req.headers.get("Content-Length") || 0) > MAX_BODY) return new Response("Too large", { status: 413 });
     const bytes = await requestBytes(req, url);
+    if (bytes.length > MAX_BODY + 4096) return new Response("Too large", { status: 413 });
     await this.slot();
     const board = this.board();
     if (!board) {
@@ -111,6 +129,7 @@ export class Relay extends DurableObject {
     if (typeof message === "string") return;
     const f = decode(message);
     if (!f) return;
+    if (f.type === T.CONTROL) return this.control(JSON.parse(new TextDecoder().decode(f.payload)));
     if (f.stream >= FIRST_HTTP_STREAM) return this.http.get(f.stream)?.frame(f);
     const ws = this.terminal(f.stream);
     if (!ws) {
@@ -119,8 +138,35 @@ export class Relay extends DurableObject {
     }
     if (f.type === T.TERM_BIN) ws.send(f.payload);
     else if (f.type === T.TERM_TEXT) ws.send(new TextDecoder().decode(f.payload));
-    // The board refused the terminal, most likely because the session is not signed in.
     else if (f.type === T.CLOSE) safeClose(ws, 4401, new TextDecoder().decode(f.payload) || "closed");
+  }
+
+  // Setup messages from the board. "reset" after a fresh deploy; "code" while it waits for the
+  // first passkey (or learns that one was already added).
+  async control(msg) {
+    if (msg.cmd === "reset") {
+      await this.auth.reset();
+      return this.notify({ event: "reset" });
+    }
+    if (msg.cmd === "code") {
+      const first = (await this.ctx.storage.list({ prefix: "pk:", limit: 1 })).values().next().value;
+      return this.notify(first ? { event: "enrolled", name: first.name } : await this.auth.newCode(30));
+    }
+  }
+
+  notify(msg) {
+    this.board()?.send(encode(T.CONTROL, 0, JSON.stringify(msg)));
+  }
+
+  online() {
+    return !!this.board();
+  }
+
+  // Close the terminals of one session, or all of them.
+  closeTerminals(sessionKey) {
+    for (const ws of this.ctx.getWebSockets("term")) {
+      if (!sessionKey || ws.deserializeAttachment()?.session === sessionKey) safeClose(ws, 4401, "Signed out");
+    }
   }
 
   // The board is gone: end every terminal and pending request.
@@ -167,11 +213,12 @@ export class Relay extends DurableObject {
 }
 
 function offline(url) {
-  if (url.pathname.startsWith("/api/")) return Response.json({ error: OFFLINE }, { status: 503 });
-  return new Response(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="10"><title>tiny-kvm</title><p style="font:15px system-ui;margin:48px 16px">${OFFLINE}. It reconnects on its own when it is back on Wi-Fi.</p>`, {
-    status: 503,
-    headers: { "Content-Type": "text/html; charset=utf-8", "Retry-After": "10" },
-  });
+  if (url.pathname.startsWith("/api/")) return json({ error: OFFLINE }, 503);
+  return html(offlinePage(), 503, { "Retry-After": "10" });
+}
+
+function html(body, status = 200, headers = {}) {
+  return new Response(body, { status, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", ...headers } });
 }
 
 function safeClose(ws, code, reason) {

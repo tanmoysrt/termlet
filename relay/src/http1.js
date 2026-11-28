@@ -1,8 +1,9 @@
 // The board speaks plain HTTP/1.1 on port 80. These turn a browser request into
 // raw request bytes, and the board's raw reply back into a Response.
+// The relay's session cookie stays here: the board trusts every request the relay sends.
 
-const FORWARD = ["cookie", "content-type", "accept-encoding"];
-const DROP = new Set(["connection", "keep-alive", "content-length", "transfer-encoding"]);
+const FORWARD = ["content-type", "accept-encoding", "if-none-match"];
+const DROP = new Set(["connection", "keep-alive", "content-length", "transfer-encoding", "set-cookie"]);
 const encoder = new TextEncoder();
 
 export async function requestBytes(req, url) {
@@ -35,14 +36,11 @@ export class ResponseReader {
     return this.status > 0;
   }
 
-  // The cookie gets Secure: through the relay the page is always HTTPS.
   response() {
     const end = this.length === null ? this.buf.length : this.bodyAt + this.length;
     const empty = this.status === 204 || this.status === 304;
     const headers = new Headers();
-    for (const [name, value] of this.headers) {
-      headers.append(name, name.toLowerCase() === "set-cookie" ? `${value}; Secure` : value);
-    }
+    for (const [name, value] of this.headers) headers.append(name, value);
     return new Response(empty ? null : this.buf.slice(this.bodyAt, end), {
       status: this.status,
       headers,

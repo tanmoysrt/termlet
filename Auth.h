@@ -3,14 +3,12 @@
 #include <Preferences.h>
 #include <esp_random.h>
 #include <mbedtls/md.h>
-#include <mutex>
 
-// One admin password, stored as a salted PBKDF2 hash, and the sessions it opens.
-// Sessions live in RAM: a reboot signs everyone out. The tunnel task checks sessions too, so
-// the session list is behind a lock.
+// Home network mode: one password, stored as a salted PBKDF2 hash, and the sessions it opens.
+// Sessions live in RAM, so a reboot signs everyone out. Used only from the loop task.
 class Auth {
  public:
-  enum class Login { Ok, Wrong, Locked };
+  enum class Check { Ok, Wrong, Locked };
 
   void begin() {
     prefs_.begin("tiny-kvm", true);
@@ -21,9 +19,8 @@ class Auth {
 
   bool hasPassword() const { return hasPassword_; }
 
-  // Returns a new session token.
+  // Saves a new password and ends every session. Returns a new session token.
   String setPassword(const String &pass) {
-    std::lock_guard<std::mutex> hold(lock_);
     esp_fill_random(salt_, sizeof(salt_));
     derive(pass, hash_);
     prefs_.begin("tiny-kvm", false);
@@ -31,40 +28,54 @@ class Auth {
     prefs_.putBytes("hash", hash_, sizeof(hash_));
     prefs_.end();
     hasPassword_ = true;
+    logoutAll();
     return newSession();
   }
 
-  // On Ok, token holds the new session.
-  Login login(const String &pass, String &token) {
-    std::lock_guard<std::mutex> hold(lock_);
-    if (lockedFor() > 0) return Login::Locked;
+  // Counts wrong passwords. Each lock in a row is twice as long: 30 s, 1 min, ... up to 1 h.
+  Check check(const String &pass) {
+    if (lockedFor() > 0) return Check::Locked;
     uint8_t tried[32];
     derive(pass, tried);
-    if (!sameBytes(tried, hash_, sizeof(hash_))) {
-      if (++fails_ < MAX_FAILS) return Login::Wrong;
-      // Each lock in a row is twice as long: 30 s, 1 min, 2 min, ... up to 1 h.
-      fails_ = 0;
-      lockedUntil_ = millis() + min(LOCK_MS << min(locks_, 7), MAX_LOCK_MS);
-      locks_++;
-      return Login::Locked;
+    if (sameBytes(tried, hash_, sizeof(hash_))) {
+      fails_ = locks_ = 0;
+      return Check::Ok;
     }
-    fails_ = locks_ = 0;
-    token = newSession();
-    return Login::Ok;
+    if (++fails_ < MAX_FAILS) return Check::Wrong;
+    fails_ = 0;
+    lockedUntil_ = millis() + min(LOCK_MS << min(locks_, 7), MAX_LOCK_MS);
+    locks_++;
+    return Check::Locked;
+  }
+
+  String newSession() {
+    uint8_t raw[16];
+    esp_fill_random(raw, sizeof(raw));
+    String token;
+    for (uint8_t b : raw) {
+      char hex[3];
+      snprintf(hex, sizeof(hex), "%02x", b);
+      token += hex;
+    }
+    sessions_[next_] = token;  // the oldest session goes when all slots are taken
+    next_ = (next_ + 1) % MAX_SESSIONS;
+    return token;
   }
 
   void logout(const String &cookies) {
     String token = tokenFrom(cookies);
-    std::lock_guard<std::mutex> hold(lock_);
     for (auto &s : sessions_)
       if (!token.isEmpty() && s == token) s = "";
+  }
+
+  void logoutAll() {
+    for (auto &s : sessions_) s = "";
   }
 
   // cookies is the raw Cookie header.
   bool signedIn(const String &cookies) const {
     String token = tokenFrom(cookies);
     if (token.length() != 32) return false;
-    std::lock_guard<std::mutex> hold(lock_);
     for (const auto &s : sessions_)
       if (s == token) return true;
     return false;
@@ -79,34 +90,18 @@ class Auth {
   static String clearCookie() { return "tkvm=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"; }
 
  private:
-  static const int ITERATIONS = 10000;
-  static const int MAX_FAILS = 5;
+  static constexpr int ITERATIONS = 10000;
+  static constexpr int MAX_FAILS = 5;
   static constexpr unsigned long LOCK_MS = 30000;
   static constexpr unsigned long MAX_LOCK_MS = 3600000;
-  static const int MAX_SESSIONS = 8;
+  static constexpr int MAX_SESSIONS = 8;
 
-  mutable std::mutex lock_;
   Preferences prefs_;
   uint8_t salt_[16], hash_[32];
   bool hasPassword_ = false;
   String sessions_[MAX_SESSIONS];
   int next_ = 0, fails_ = 0, locks_ = 0;
   unsigned long lockedUntil_ = 0;
-
-  // Oldest session is dropped when all slots are taken.
-  String newSession() {
-    uint8_t raw[16];
-    esp_fill_random(raw, sizeof(raw));
-    String token;
-    for (uint8_t b : raw) {
-      char hex[3];
-      snprintf(hex, sizeof(hex), "%02x", b);
-      token += hex;
-    }
-    sessions_[next_] = token;
-    next_ = (next_ + 1) % MAX_SESSIONS;
-    return token;
-  }
 
   // PBKDF2-HMAC-SHA256 with one 32-byte block. mbedtls 4 keeps its PBKDF2 and HMAC
   // private, so HMAC is built from plain SHA-256: H(K^opad || H(K^ipad || m)).
