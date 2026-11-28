@@ -41,15 +41,17 @@ class WifiLink {
     trackJoin();
     keepConnected();
     stopHotspotWhenDue();
+    tunePower();
     if (showStatus) blink();
   }
 
-  // Modem sleep keeps the radio off between beacons: much less heat, but ~100 ms on each
-  // keystroke. So it is on only while no terminal is open.
+  // Modem sleep keeps the radio off between beacons: much less heat, but a delay on each
+  // keystroke. So the radio stays awake only while a terminal is open. Idle, it wakes for every
+  // third beacon (~300 ms), which is plenty for the relay's heartbeat.
   void setBusy(bool busy) {
     if (apUp_ || busy == busy_) return;
     busy_ = busy;
-    WiFi.setSleep(!busy);
+    WiFi.setSleep(busy ? WIFI_PS_NONE : WIFI_PS_MAX_MODEM);
   }
 
   bool hotspotUp() const { return apUp_; }
@@ -92,14 +94,15 @@ class WifiLink {
  private:
   static constexpr unsigned long JOIN_MS = 15000;
   static constexpr unsigned long RETRY_MS = 10000;
+  static constexpr unsigned long POWER_CHECK_MS = 10000;
   static constexpr unsigned long HOTSPOT_AFTER_SETUP_MS = 8000;
 
   Settings &settings_;
   const char *host_, *apSsid_;
   int led_;
   DNSServer dns_;
-  bool apUp_ = false, http_ = true, busy_ = true;
-  unsigned long lastRetry_ = 0, stopHotspotAt_ = 0;
+  bool apUp_ = false, http_ = true, busy_ = true, full_ = true;
+  unsigned long lastRetry_ = 0, stopHotspotAt_ = 0, lastPower_ = 0;
 
   std::vector<Found> found_;
 
@@ -177,6 +180,18 @@ class WifiLink {
 
   bool notFound() const {
     return reason_ == WIFI_REASON_NO_AP_FOUND || reason_ == WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY;
+  }
+
+  // Full power only when the router is far: the radio is the hottest part. The gap between the
+  // two thresholds stops it from flipping back and forth.
+  void tunePower() {
+    if (apUp_ || WiFi.status() != WL_CONNECTED || millis() - lastPower_ < POWER_CHECK_MS) return;
+    lastPower_ = millis();
+    int rssi = WiFi.RSSI();
+    bool full = rssi < -72 || (full_ && rssi < -65);
+    if (full == full_) return;  // full_ starts true: the default power
+    full_ = full;
+    WiFi.setTxPower(full ? WIFI_POWER_19_5dBm : WIFI_POWER_15dBm);
   }
 
   void keepConnected() {

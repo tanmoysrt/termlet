@@ -106,7 +106,7 @@ class Tunnel {
       } else if (online_) {
         ws_.disconnect();
       }
-      vTaskDelay(pdMS_TO_TICKS(2));
+      vTaskDelay(pdMS_TO_TICKS(busy() ? 2 : 20));
     }
   }
 
@@ -237,6 +237,14 @@ class Tunnel {
     if (!slot || !id) return;
     *slot = 0;
     terminals_--;
+  }
+
+  // A terminal or a page load in flight: poll fast.
+  bool busy() {
+    if (terminals_ > 0) return true;
+    for (auto &s : http_)
+      if (s.id) return true;
+    return false;
   }
 
   bool isTerminal(uint16_t id) { return id && findTerminal(id); }
