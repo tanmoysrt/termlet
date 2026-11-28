@@ -155,13 +155,48 @@ class SetupPage {
       <label class="input"><input id="sub" placeholder="your-name" aria-label="Address" maxlength="63" autocomplete="off" spellcheck="false"><span class="suffix">.workers.dev</span></label>
       <p class="hint" id="where"></p><p class="errtxt" hidden></p><button class="btn primary" id="go">Continue</button></div>`;
     const input = document.getElementById("sub");
-    const where = () => (document.getElementById("where").textContent = input.value ? `tiny-kvm will be at tiny-kvm.${input.value.toLowerCase()}.workers.dev` : "");
+    const where = () => (document.getElementById("where").textContent = input.value ? `Your Workers will be at name.${input.value.toLowerCase()}.workers.dev` : "");
     input.oninput = where;
     document.getElementById("go").onclick = async (e) => {
       const res = await this.post("cloudflare", { subdomain: input.value.trim() }, e.currentTarget);
       if (res.status !== 200) this.showError(res.error || "Could not save");
     };
     input.focus();
+  }
+
+  // Reuse a Worker that tiny-kvm made, or name a new one. A refused name comes back as st.error.
+  worker(st) {
+    const mine = st.workers;
+    const typed = this.workerName ?? (mine.length ? "" : "tiny-kvm");
+    let picked = st.error || !mine.length ? "" : mine[0].name;
+    const field = `<label class="input${st.error ? " err" : ""}"><input id="name" value="${esc(typed)}" placeholder="tiny-kvm" aria-label="Worker name" maxlength="63" autocomplete="off" spellcheck="false"><span class="suffix">.${esc(st.sub)}.workers.dev</span></label>`;
+    const row = (name, line) =>
+      `<div class="item" data-name="${esc(name)}"><div class="row slim" tabindex="0" role="radio"><span class="txt"><b>${esc(name || "New Worker")}</b>${line ? `<span>${line}</span>` : ""}</span><span class="radio"></span></div>${name ? "" : `<div class="inrow">${field}</div>`}</div>`;
+    const list = mine.length ? `<div class="panel choice">${mine.map((w) => row(w.name, used(w.modified))).join("")}${row("", "")}</div>` : field;
+    root.innerHTML = `${backHead("Pick a Worker")}<div class="stack">${list}<p class="errtxt"${st.error ? "" : " hidden"}>${esc(st.error)}</p>
+      <p class="hint" id="replaces" hidden>Replacing it removes its passkeys.</p><button class="btn primary" id="go">Continue</button></div>`;
+    const input = document.getElementById("name");
+    const mark = () => {
+      root.querySelectorAll("[data-name]").forEach((el) => el.classList.toggle("picked", el.dataset.name === picked));
+      root.querySelector(".inrow")?.toggleAttribute("hidden", !!picked);
+      document.getElementById("replaces").hidden = !picked;
+    };
+    root.querySelectorAll("[data-name] .row").forEach((el) => (el.onclick = () => {
+      picked = el.parentNode.dataset.name;
+      mark();
+      if (!picked) input.focus();
+    }));
+    mark();
+    const go = async () => {
+      const name = picked || input.value.trim().toLowerCase();
+      if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(name)) return this.showError("Use letters, numbers and dashes", input.parentNode);
+      this.workerName = picked ? undefined : name;
+      const res = await this.post("cloudflare", { worker: name }, document.getElementById("go"));
+      if (res.status !== 200) this.showError(res.error || "Could not save", input.parentNode);
+    };
+    input.addEventListener("keydown", (e) => e.key === "Enter" && go());
+    document.getElementById("go").onclick = go;
+    if (!picked) input.focus();
   }
 
   deploy(st) {
@@ -206,6 +241,14 @@ class SetupPage {
       <div class="panel kv">${rows}</div>
       ${anywhere ? '<p class="hint">Lost every passkey? Hold BOOT on the board for 10 s to set it up again.</p>' : ""}`;
   }
+}
+
+// "Updated 2 h ago" from Cloudflare's ISO time.
+function used(iso) {
+  const s = (Date.now() - Date.parse(iso)) / 1000;
+  if (!(s >= 0)) return "";
+  const [n, unit] = s < 3600 ? [Math.max(1, Math.round(s / 60)), "min"] : s < 86400 ? [Math.round(s / 3600), "h"] : [Math.round(s / 86400), "day"];
+  return `Updated ${n} ${unit}${unit === "day" && n > 1 ? "s" : ""} ago`;
 }
 
 new SetupPage().refresh();

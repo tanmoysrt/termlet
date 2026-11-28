@@ -100,8 +100,9 @@ class Console {
   }
 }
 
-// The chip, its menu, and latency pings over the WebSocket. view is null (closed), "details"
-// (redrawn on each ping) or "sub" (a page from account.js).
+// Two chips: the network one (facts, change network, clear) and the account one (sign-in setting,
+// sign out), plus latency pings over the WebSocket. menu is the chip that is open; view is null
+// (closed), "details" (its menu, redrawn on each ping) or "sub" (a page from account.js).
 class Status {
   constructor(con) {
     this.con = con;
@@ -110,8 +111,10 @@ class Status {
     this.sent = new Map();
     this.seq = 0;
     this.view = null;
+    this.menu = "net";
     this.passkeys = null;
-    $("chip").onclick = () => this.toggle();
+    $("chip").onclick = () => this.toggle("net");
+    $("acct").onclick = () => this.toggle("account");
     $("pop").addEventListener("click", (e) => this.click(e));
     document.addEventListener("pointerdown", (e) => this.view && !$("anchor").contains(e.target) && this.close());
     document.addEventListener("keydown", (e) => e.key === "Escape" && this.view && this.close());
@@ -161,9 +164,12 @@ class Status {
 
   render() {
     document.body.classList.toggle("off", !this.up);
-    $("chip").classList.toggle("on", !!this.view);
+    $("chip").classList.toggle("on", !!this.view && this.menu === "net");
+    $("acct").classList.toggle("on", !!this.view && this.menu === "account");
+    $("acct").hidden = !this.info;
+    $("pop").classList.toggle("small", this.menu === "account" && this.view === "details");
     $("chip").innerHTML = this.chip();
-    if (this.view === "details") $("pop").innerHTML = this.details();
+    if (this.view === "details") $("pop").innerHTML = this.menu === "net" ? this.details() : this.account();
   }
 
   chip() {
@@ -178,14 +184,21 @@ class Status {
     const warn = this.slow() ? "warn" : "";
     const latency = lat == null ? "" : `${this.spark(warn)}<span class="${warn}">${lat} ms</span>`;
     const where = Account.anywhere ? kvRow("Address", `<span class="trunc">${esc(i.host || "")}</span>`, i.host && `https://${i.host}`) : kvRow("Address", esc(i.host || ""), i.host) + kvRow("IP", esc(i.ip || ""), i.ip);
+    return `<div class="pop-head">${wifi(i.rssi ?? -100)}<span class="grow">${esc(i.ssid || "")}</span><span class="muted">${this.up ? `${i.rssi} dBm` : ""}</span></div>
+      <div class="group kv">${kvRow("Latency", latency)}${where}${kvRow("Uptime", i.up == null ? "" : uptime(i.up))}</div>
+      <div class="group menu">${menuRow("change", I.swap, "Change network", I.chev)}${menuRow("clear", I.trash, "Clear screen")}</div>`;
+  }
+
+  // The sign-in setting of the mode, then sign out. Sign out everywhere asks with a second tap.
+  account() {
     const keys = this.passkeys ? `<span class="end">${this.passkeys.length}<span class="lane">${I.chev}</span></span>` : `<span class="lane">${I.chev}</span>`;
     const signIn = Account.anywhere
       ? `<div class="item"><div class="row" data-act="passkeys" tabindex="0" role="button">${I.finger}<span class="name">Passkeys</span>${keys}</div></div>`
       : menuRow("password", I.lock, "Change password", I.chev);
-    return `<div class="pop-head">${wifi(i.rssi ?? -100)}<span class="grow">${esc(i.ssid || "")}</span><span class="muted">${this.up ? `${i.rssi} dBm` : ""}</span></div>
-      <div class="group kv">${kvRow("Latency", latency)}${where}${kvRow("Uptime", i.up == null ? "" : uptime(i.up))}</div>
-      <div class="group menu">${menuRow("change", I.swap, "Change network", I.chev)}${menuRow("clear", I.trash, "Clear screen")}</div>
-      <div class="group menu">${signIn}${menuRow("logout", I.out, "Sign out")}${menuRow("everywhere", I.out, "Sign out everywhere")}</div>`;
+    const everywhere = !this.sure
+      ? menuRow("everywhere", I.out, "Sign out everywhere")
+      : `<div class="item"><div class="row danger" data-act="everywhere" tabindex="0" role="button">${this.sure === "busy" ? '<span class="spin"></span>' : I.out}<span class="name">${this.sure === "busy" ? "Signing out" : "Tap again to sign out every browser"}</span></div></div>`;
+    return `<div class="menu">${signIn}</div><div class="group menu">${menuRow("logout", I.out, "Sign out")}${everywhere}</div>`;
   }
 
   spark(cls) {
@@ -195,20 +208,24 @@ class Status {
     return `<svg class="spark ${cls}" viewBox="0 0 ${w} ${h}"><polyline points="${pts.join(" ")}"/></svg>`;
   }
 
-  toggle() {
-    if (this.view) return this.close();
+  toggle(menu) {
+    if (this.view && this.menu === menu) return this.close();
+    if (this.active?.blocked()) return;
+    this.menu = menu;
     this.showDetails();
-    if (Account.anywhere) Account.passkeys().then((list) => ((this.passkeys = list), this.render()));
+    if (menu === "account" && Account.anywhere) Account.passkeys().then((list) => ((this.passkeys = list), this.render()));
   }
 
   showDetails() {
     this.view = "details";
     this.active = null;
+    this.sure = false;
     $("pop").hidden = false;
     this.render();
   }
 
   close() {
+    if (this.sure === "busy") return;
     this.view = this.active = null;
     $("pop").hidden = true;
     this.render();
@@ -222,8 +239,17 @@ class Status {
     if (this.view !== "details" || !act) return;
     if (act === "clear") return this.close(), this.con.clear();
     if (act === "logout") return Account.post("logout").finally(() => location.replace("/"));
-    const View = { change: ChangeView, passkeys: PasskeysView, password: PasswordView, everywhere: EverywhereView }[act];
+    if (act === "everywhere") return this.everywhere();
+    const View = { change: ChangeView, passkeys: PasskeysView, password: PasswordView }[act];
     if (View) new View(this).open();
+  }
+
+  everywhere() {
+    if (this.sure === "busy") return;
+    if (!this.sure) return (this.sure = true), this.render();
+    this.sure = "busy";
+    this.render();
+    Account.post("logout-all").finally(() => location.replace("/"));
   }
 }
 

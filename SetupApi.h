@@ -12,7 +12,7 @@
 // The setup steps, for data/setup.html. The board decides the step from what is saved, so a
 // reload or a reboot picks up where setup was:
 //   wifi -> mode -> password                                   (home network only)
-//                -> cloudflare [account|subdomain] -> deploy -> passkey   (from anywhere)
+//                -> cloudflare [account|subdomain] worker -> deploy -> passkey   (from anywhere)
 //   -> done
 // The first browser to open setup holds it; another one can take over after 5 idle minutes.
 class SetupApi {
@@ -80,6 +80,7 @@ class SetupApi {
                  ",\"host\":" + Json::str(String(net_.host()) + ".local");
     if (settings_.anywhere()) out += ",\"relay\":" + Json::str(relayHost());
     if (step == "account") out += ",\"accounts\":" + accounts();
+    if (step == "worker") out += workers();
     if (step == "deploy") out += ",\"progress\":" + progress();
     if (step == "passkey") out += code();
     if (step == "done") out += ",\"passkey\":" + Json::str(passkey_);
@@ -96,6 +97,7 @@ class SetupApi {
       case RelayDeploy::State::Idle: return "cloudflare";
       case RelayDeploy::State::NeedAccount: return "account";
       case RelayDeploy::State::NeedSubdomain: return "subdomain";
+      case RelayDeploy::State::NeedWorker: return "worker";
       default: return "deploy";
     }
   }
@@ -115,6 +117,17 @@ class SetupApi {
   String accounts() {
     String out = "[";
     for (const auto &a : deploy_.accounts()) out += String(out.length() > 1 ? "," : "") + "{\"id\":" + Json::str(a.id) + ",\"name\":" + Json::str(a.name) + "}";
+    return out + "]";
+  }
+
+  // The tiny-kvm Workers in the account, and why the last name was refused.
+  String workers() {
+    String out = ",\"sub\":" + Json::str(deploy_.subdomain()) + ",\"error\":" + Json::str(deploy_.workerError()) + ",\"workers\":[";
+    bool first = true;
+    for (const auto &w : deploy_.workers()) {
+      out += String(first ? "" : ",") + "{\"name\":" + Json::str(w.name) + ",\"modified\":" + Json::str(w.modified) + "}";
+      first = false;
+    }
     return out + "]";
   }
 
@@ -146,7 +159,7 @@ class SetupApi {
     reply(200, "{}");
   }
 
-  // One of: token, account, subdomain, retry, forget.
+  // One of: token, account, subdomain, worker, retry, forget.
   void cloudflare() {
     if (server_->hasArg("token")) {
       String token = server_->arg("token");
@@ -158,8 +171,13 @@ class SetupApi {
     } else if (server_->hasArg("subdomain")) {
       String name = server_->arg("subdomain");
       name.toLowerCase();
-      if (!validSubdomain(name)) return reply(400, "{\"error\":\"Use letters, numbers and dashes\"}");
+      if (!validName(name)) return reply(400, "{\"error\":\"Use letters, numbers and dashes\"}");
       deploy_.chooseSubdomain(name);
+    } else if (server_->hasArg("worker")) {
+      String name = server_->arg("worker");
+      name.toLowerCase();
+      if (!validName(name)) return reply(400, "{\"error\":\"Use letters, numbers and dashes\"}");
+      deploy_.chooseWorker(name);
     } else if (server_->hasArg("retry")) {
       deploy_.retry();
     } else {
@@ -200,7 +218,8 @@ class SetupApi {
     restartAt_ = millis() + RESTART_AFTER_MS;
   }
 
-  static bool validSubdomain(const String &s) {
+  // A workers.dev label: a subdomain or a Worker name.
+  static bool validName(const String &s) {
     if (s.isEmpty() || s.length() > 63 || s[0] == '-' || s[s.length() - 1] == '-') return false;
     for (char c : s)
       if (!isalnum(c) && c != '-') return false;

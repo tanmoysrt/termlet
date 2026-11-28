@@ -137,3 +137,7 @@ body.page { min-height: 100dvh; background: var(--bg); }
 .waiting { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
 .head [data-back] { margin: -2px 0 0 -8px; }
 .prog .errtxt { padding: 0 14px 12px 42px; margin-top: -6px; }
+.choice .row.slim { min-height: 52px; }
+.inrow { padding: 0 14px 12px; display: flex; flex-direction: column; gap: 6px; }
+.inrow[hidden] { display: none; }
+.suffix { white-space: nowrap; }

@@ -1,4 +1,4 @@
-// Pages inside the console menu: Wi-Fi, passkeys, password, sign out everywhere.
+// Pages inside the console menus: Wi-Fi, passkeys, password.
 
 // Sign-in differs by mode: passkeys on the relay (/_auth/...), or the board's password (/api/...).
 const Account = {
@@ -27,6 +27,7 @@ class MenuPage {
   show(title, body, headEnd = "") {
     this.status.view = "sub";
     this.status.active = this;
+    $("pop").classList.remove("small");
     $("pop").innerHTML = `<div class="pop-head"><button class="btn icon ghost" data-back aria-label="Back">${I.back}</button><span class="grow">${title}</span>${headEnd}</div>${body}`;
     $("pop").querySelector("[data-back]").onclick = (e) => {
       e.stopPropagation();
@@ -204,14 +205,5 @@ class PasswordView extends MenuPage {
   fail(msg, field) {
     this.inputs.forEach((input, i) => input.parentNode.classList.toggle("err", i === field));
     this.note(esc(msg), true);
-  }
-}
-
-class EverywhereView extends MenuPage {
-  open() {
-    const how = Account.anywhere ? " with a passkey" : "";
-    this.show("Sign out everywhere", `<p class="note">Every browser that is signed in, this one too, has to sign in again${how}.</p><div class="form"><button class="btn primary" type="button">Sign out everywhere</button></div>`);
-    const btn = $("pop").querySelector(".btn.primary");
-    btn.onclick = () => this.withBusy(btn, "Signing out", () => Account.post("logout-all")).finally(() => location.replace("/"));
   }
 }
