@@ -1,16 +1,41 @@
 #pragma once
 #include <WebSocketsServer.h>
 #include <functional>
+#include <mutex>
 
 // Serial <-> WebSocket. New clients first get the last HISTORY_SIZE bytes of output.
 // Binary frames are terminal data. Text frames are control messages for the page.
+// The remote terminals (Tunnel.h) use onOutput, history and write from their own task.
 class SerialBridge {
  public:
   using Control = std::function<String(const String &)>;
+  using Output = std::function<void(const uint8_t *, size_t)>;
+
+  static constexpr size_t HISTORY_SIZE = 8192;
 
   explicit SerialBridge(uint16_t port) : ws_(port) {}
 
   void onControl(Control control) { control_ = control; }
+
+  // Called with every chunk of console output.
+  void onOutput(Output output) { output_ = output; }
+
+  // Copies the history, oldest byte first. Returns its length.
+  size_t history(uint8_t *out, size_t cap) {
+    std::lock_guard<std::mutex> hold(historyLock_);
+    size_t len = 0;
+    auto put = [&](const uint8_t *from, size_t n) {
+      n = min(n, cap - len);
+      memcpy(out + len, from, n);
+      len += n;
+    };
+    if (wrapped_) put(history_ + head_, HISTORY_SIZE - head_);
+    put(history_, head_);
+    return len;
+  }
+
+  // Keys for the target.
+  void write(const uint8_t *data, size_t len) { Serial.write(data, len); }
 
   // Clients must send a Cookie header that passes this check.
   void requireCookie(std::function<bool(const String &)> valid) {
@@ -51,10 +76,10 @@ class SerialBridge {
   }
 
  private:
-  static const size_t HISTORY_SIZE = 8192;
-
   WebSocketsServer ws_;
   Control control_;
+  Output output_;
+  std::mutex historyLock_;
   bool enabled_ = true;
   uint8_t history_[HISTORY_SIZE];
   size_t head_ = 0;
@@ -66,6 +91,7 @@ class SerialBridge {
     if (n == 0) return;
     remember(buf, n);
     ws_.broadcastBIN(buf, n);
+    if (output_) output_(buf, n);
   }
 
   void reply(uint8_t client, const String &msg) {
@@ -80,6 +106,7 @@ class SerialBridge {
   }
 
   void remember(const uint8_t *data, size_t len) {
+    std::lock_guard<std::mutex> hold(historyLock_);
     while (len > 0) {
       size_t chunk = min(len, HISTORY_SIZE - head_);
       memcpy(history_ + head_, data, chunk);

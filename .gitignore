@@ -8,3 +8,4 @@ build/
 secrets.h
 .env
 .env.*
+remote_secret.h

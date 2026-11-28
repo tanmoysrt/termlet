@@ -1,7 +1,6 @@
 #pragma once
 #include <WebServer.h>
 #include <LittleFS.h>
-#include <vector>
 #include "Auth.h"
 #include "WifiLink.h"
 
@@ -24,7 +23,6 @@ class WebUi {
     server_.on("/api/scan", HTTP_GET, [this] { if (allowed()) sendScan(); });
     server_.on("/api/join", HTTP_GET, [this] { if (allowed()) sendJoin(); });
     server_.on("/api/join", HTTP_POST, [this] { if (allowed()) startJoin(); });
-    server_.on("/api/log", HTTP_GET, [this] { sendLog(); });
     server_.serveStatic("/", LittleFS, "/", "no-cache");
     server_.onNotFound([this] { notFound(); });
     server_.begin();
@@ -33,25 +31,30 @@ class WebUi {
   void loop() { server_.handleClient(); }
 
   // Reply to a WebSocket control message. "p<n>" is a latency ping; "" is a new client.
+  // Whether the board is on the relay, for the ping reply.
+  void showRemote(std::function<bool()> online) { remoteOnline_ = online; }
+
+  // Also called from the tunnel task: keep it read-only.
   String control(const String &msg) {
     if (!msg.isEmpty() && msg[0] != 'p') return "";
     String n = msg.isEmpty() ? "0" : msg.substring(1);
     return "{\"n\":" + String(n.toInt()) + ",\"ssid\":" + jsonStr(WiFi.SSID()) + ",\"ip\":" + jsonStr(ip()) +
            ",\"host\":" + jsonStr(String(net_.host()) + ".local") + ",\"rssi\":" + String(WiFi.RSSI()) +
-           ",\"up\":" + String(millis() / 1000) + "}";
+           ",\"up\":" + String(millis() / 1000) + ",\"heap\":" + String(ESP.getFreeHeap()) +
+           ",\"minHeap\":" + String(ESP.getMinFreeHeap()) +
+           ",\"remote\":" + (remoteOnline_ && remoteOnline_() ? "true" : "false") + "}";
   }
 
  private:
   WebServer &server_;
   WifiLink &net_;
   Auth &auth_;
-  std::vector<String> log_;
+  std::function<bool()> remoteOnline_;
 
   void sendPage() {
     if (foreignHost()) return notFound();
     File page = LittleFS.open(pageFor());
     if (!page) return (void)server_.send(503, "text/plain", "Web files missing: run ./upload-fs.sh");
-    note(200);
     server_.sendHeader("Cache-Control", "no-cache");
     server_.streamFile(page, "text/html");
     page.close();
@@ -136,7 +139,6 @@ class WebUi {
   // On the hotspot every unknown URL goes to our page, so phones show it as a captive portal.
   void notFound() {
     if (!net_.hotspotUp()) return (void)server_.send(404, "text/plain", "Not found");
-    note(302);
     server_.sendHeader("Location", "http://192.168.4.1/");
     server_.send(302, "text/html", "<a href=\"http://192.168.4.1/\">Set up tiny-kvm</a>");
   }
@@ -147,20 +149,6 @@ class WebUi {
     if (!net_.hotspotUp()) return false;
     String host = server_.hostHeader();
     return host != "192.168.4.1" && host != String(net_.host()) + ".local";
-  }
-
-  // The last requests on the hotspot, to see what a phone's connectivity check asks for.
-  void note(int code) {
-    if (!net_.hotspotUp()) return;
-    if (log_.size() >= 40) log_.erase(log_.begin());
-    log_.push_back(String(millis() / 1000) + "s " + server_.client().remoteIP().toString() + " " +
-                   server_.hostHeader() + server_.uri() + " " + String(code));
-  }
-
-  void sendLog() {
-    String out;
-    for (const auto &line : log_) out += line + "\n";
-    server_.send(200, "text/plain", out.isEmpty() ? "No requests yet\n" : out);
   }
 
   void sendJson(int code, const String &body) {

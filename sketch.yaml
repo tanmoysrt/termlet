@@ -1,0 +1,2 @@
+# PartitionScheme=custom makes the build use partitions.csv from this folder (and its app size).
+default_fqbn: esp32:esp32:esp32:PartitionScheme=custom

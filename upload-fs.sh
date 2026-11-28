@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Write data/ to the board's LittleFS partition (default ESP32 partition table).
+# Write data/ to the board's LittleFS partition (the spiffs row of partitions.csv).
 set -euo pipefail
 cd "$(dirname "$0")"
 
-OFFSET=0x290000
-SIZE=0x160000
+OFFSET=0x390000
+SIZE=0x60000
 PORT="${ESP_PORT:-$(esp-port)}"
 MKLITTLEFS=$(ls ~/.arduino15/packages/esp32/tools/mklittlefs/*/mklittlefs | tail -1)
 IMAGE=$(mktemp --suffix=.bin)
