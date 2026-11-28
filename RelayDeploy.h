@@ -186,6 +186,8 @@ class RelayDeploy {
   // One account is used as is; with several, the owner picks one.
   bool findAccount(Cloudflare &cf) {
     Cloudflare::Reply r = cf.get("/accounts?per_page=50");
+    if (r.errorCode() == 6003) return fail("That isn't an API token. Paste the token shown after Create Token.");
+    if (r.errorCode() == 9109 || r.errorCode() == 1000) return fail("Cloudflare doesn't know this token. Copy it again or make a new one.");
     if (r.status == 401 || r.status == 403) return fail(TOKEN_ERROR);
     if (!r.ok()) return fail(r.error());
     std::vector<Account> found;

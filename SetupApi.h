@@ -164,7 +164,7 @@ class SetupApi {
     if (server_->hasArg("token")) {
       String token = server_->arg("token");
       token.trim();
-      if (token.length() < 20 || token.length() > 200) return reply(400, "{\"error\":\"Paste the whole API token\"}");
+      if (!validToken(token)) return reply(400, "{\"error\":\"Paste only the token\"}");
       deploy_.start(token);
     } else if (server_->hasArg("account")) {
       deploy_.chooseAccount(server_->arg("account"));
@@ -223,6 +223,15 @@ class SetupApi {
     if (s.isEmpty() || s.length() > 63 || s[0] == '-' || s[s.length() - 1] == '-') return false;
     for (char c : s)
       if (!isalnum(c) && c != '-') return false;
+    return true;
+  }
+
+  // Cloudflare API tokens: letters, digits, _ and -. A space or other text makes Cloudflare
+  // answer "Invalid request headers".
+  static bool validToken(const String &s) {
+    if (s.length() < 20 || s.length() > 200) return false;
+    for (char c : s)
+      if (!isalnum(c) && c != '_' && c != '-') return false;
     return true;
   }
 

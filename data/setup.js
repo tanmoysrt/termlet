@@ -5,6 +5,14 @@ const POLL = { deploy: 1500, passkey: 2000 };
 const ROWS = ["Check the token", "Upload the relay", "Turn on the address", "Connect tiny-kvm"];
 // Cloudflare's token form, filled in: the name and the one permission the deploy needs.
 const TOKENS = "https://dash.cloudflare.com/profile/api-tokens";
+// The token from the paste: the token alone, or Cloudflare's test curl line with it. The token's
+// ID and the Global API Key are hex, and Cloudflare answers "Invalid request headers" to them.
+const tokenOf = (text) => {
+  const token = (text.match(/Bearer\s+([\w-]+)/) || [, text.trim()])[1];
+  if (/^[0-9a-f]{32,37}$/i.test(token)) return { error: "That is an ID or key. Paste the token shown after Create Token" };
+  if (!/^[\w-]{20,200}$/.test(token)) return { error: "Paste only the token" };
+  return { token };
+};
 const NEW_TOKEN = `${TOKENS}?permissionGroupKeys=${encodeURIComponent(JSON.stringify([{ key: "workers_scripts", type: "edit" }]))}&accountId=*&zoneId=all&name=tiny-kvm`;
 
 const pageHead = (title, sub = "") => `<div class="page-head">${LOGO}<h1>${title}</h1>${sub ? `<p class="muted">${sub}</p>` : ""}</div>`;
@@ -133,8 +141,9 @@ class SetupPage {
     const input = document.getElementById("token");
     root.querySelector(".eye").onclick = () => ((input.type = input.type === "password" ? "text" : "password"), input.focus());
     const go = async () => {
-      if (input.value.trim().length < 20) return this.showError("Paste the whole API token");
-      const res = await this.post("cloudflare", { token: input.value.trim() }, document.getElementById("go"));
+      const { token, error } = tokenOf(input.value);
+      if (error) return this.showError(error);
+      const res = await this.post("cloudflare", { token }, document.getElementById("go"));
       if (res.status !== 200) this.showError(res.error || "Could not start");
     };
     input.addEventListener("keydown", (e) => e.key === "Enter" && go());

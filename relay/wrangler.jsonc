@@ -6,5 +6,6 @@
     "bindings": [{ "name": "RELAY", "class_name": "Relay" }]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Relay"] }],
+  "preview_urls": false,
   "observability": { "enabled": true }
 }
