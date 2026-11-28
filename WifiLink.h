@@ -35,14 +35,13 @@ class WifiLink {
     startMdns();
   }
 
-  // showStatus: false while something else uses the LED.
-  void loop(bool showStatus = true) {
+  void loop() {
     startPendingJoin();
     trackJoin();
     keepConnected();
     stopHotspotWhenDue();
     tunePower();
-    if (showStatus) blink();
+    blink();
   }
 
   // Modem sleep keeps the radio off between beacons: much less heat, but a delay on each

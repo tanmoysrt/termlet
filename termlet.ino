@@ -28,7 +28,7 @@ WebUi web(settings, net, auth, target, lan);
 Tunnel tunnel;
 RelayDeploy deploy;
 SetupApi setupApi(settings, net, auth, deploy, tunnel);
-ResetButton button(RESET_PIN, LED_PIN);
+ResetButton button(RESET_PIN);
 
 // One way in at a time:
 //   setup     hotspot + LAN web page, guarded by the setup claim; the relay only while adding a passkey
@@ -39,7 +39,7 @@ void setup() {
   setCpuFrequencyMhz(160);  // cooler than 240; TLS and the terminal keep up fine
   settings.begin();
   auth.begin();
-  button.begin();
+  button.begin(showReset);
   bool anywhere = settings.done && settings.anywhere();
   bool home = settings.done && !settings.anywhere();
   net.begin(!anywhere);
@@ -63,6 +63,20 @@ void setup() {
   if (settings.anywhere() && !settings.relayHost.isEmpty()) startTunnel();
 }
 
+// The BOOT reset in the terminals: one line, redrawn each second.
+//   termlet: hold BOOT to reset  [######....]  4 s
+void showReset(int left) {
+  String line = "\r\x1b[2K\x1b[1;33mtermlet:\x1b[0m ";
+  if (left < 0) line += "reset cancelled\r\n";
+  else if (left == 0) line += "reset. Restarting into setup: join the " + String(HOTSPOT) + " Wi-Fi\r\n";
+  else {
+    String bar;
+    for (int i = 10; i > 0; i--) bar += i > left ? '#' : '.';
+    line = (left == 10 ? "\r\n" : "") + line + "hold BOOT to reset  [" + bar + "]  " + String(left) + " s";
+  }
+  bridge.notice(line);
+}
+
 void startTunnel() {
   tunnel.start(settings.relayHost, settings.relayToken, {
       [](const String &msg) { return web.control(msg); },
@@ -72,7 +86,7 @@ void startTunnel() {
 }
 
 void loop() {
-  net.loop(!button.holding());
+  net.loop();
   web.loop();
   bridge.loop();
   if (!settings.done) setupApi.loop();
@@ -80,6 +94,7 @@ void loop() {
   net.setBusy(bridge.clients() > 0 || tunnel.terminals() > 0);
   if (button.held()) {
     settings.resetSetup();
+    delay(500);  // let the last line reach the terminals
     ESP.restart();
   }
   delay(1);  // let the idle task sleep the core; Serial buffers 4 KB meanwhile

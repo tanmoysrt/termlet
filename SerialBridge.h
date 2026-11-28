@@ -55,6 +55,12 @@ class SerialBridge {
     if (ws_) ws_->disconnect();
   }
 
+  // A line from termlet itself: to the open terminals only, not to the target or the history.
+  void notice(const String &text) {
+    if (ws_) ws_->broadcastBIN((const uint8_t *)text.c_str(), text.length());
+    if (output_) output_((const uint8_t *)text.c_str(), text.length());
+  }
+
   // Terminals open on port 81.
   int clients() { return ws_ ? ws_->connectedClients() : 0; }
 
