@@ -52,6 +52,7 @@ void setup() {
   } else {
     web.begin(true, [] { return true; });
   }
+  web.start();
   if (settings.anywhere() && !settings.relayHost.isEmpty()) startTunnel();
 }
 

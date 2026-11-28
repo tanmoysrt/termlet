@@ -38,6 +38,11 @@ class WebUi {
     server_->on("/api/join", HTTP_GET, [this] { if (allowedOr401()) sendJoin(); });
     server_->on("/api/join", HTTP_POST, [this] { if (allowedOr401()) startJoin(); });
     if (homeMode()) addPasswordRoutes();
+  }
+
+  // The first matching route wins and static files match every GET, so they go last: call
+  // this after every other route (SetupApi's too) is added.
+  void start() {
     server_->serveStatic("/vendor/", LittleFS, "/vendor/", "public, max-age=31536000, immutable");
     server_->serveStatic("/", LittleFS, "/", "no-cache");
     server_->onNotFound([this] { notFound(); });
