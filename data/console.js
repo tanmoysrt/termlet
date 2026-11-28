@@ -55,7 +55,7 @@ class Console {
 
   // The target bridge turns this into the pty size.
   sendSize() {
-    this.send(`\x1b_tkvm;resize;${this.term.rows};${this.term.cols}\x1b\\`);
+    this.send(`\x1b_termlet;resize;${this.term.rows};${this.term.cols}\x1b\\`);
   }
 
   clear() {
@@ -190,7 +190,7 @@ class Status {
 
   chip() {
     if (!this.up) return `<span class="spin"></span><span class="lbl">${this.info ? "Reconnecting" : "Connecting"}</span>`;
-    const label = this.slow() ? `Slow · ${this.latency()} ms` : esc(this.info?.ssid || "tiny-kvm");
+    const label = this.slow() ? `Slow · ${this.latency()} ms` : esc(this.info?.ssid || "termlet");
     return `<span class="dot ${this.slow() ? "warn" : ""}"></span><span class="lbl">${label}</span>`;
   }
 

@@ -2,7 +2,7 @@
 // step and posts what the owner chose. Waiting steps poll.
 const root = document.getElementById("root");
 const POLL = { deploy: 1500, passkey: 2000 };
-const ROWS = ["Check the token", "Upload the relay", "Turn on the address", "Connect tiny-kvm"];
+const ROWS = ["Check the token", "Upload the relay", "Turn on the address", "Connect termlet"];
 // Cloudflare's token form, filled in: the name and the one permission the deploy needs.
 const TOKENS = "https://dash.cloudflare.com/profile/api-tokens";
 // The token from the paste: the token alone, or Cloudflare's test curl line with it. The token's
@@ -13,7 +13,7 @@ const tokenOf = (text) => {
   if (!/^[\w-]{20,200}$/.test(token)) return { error: "Paste only the token" };
   return { token };
 };
-const NEW_TOKEN = `${TOKENS}?permissionGroupKeys=${encodeURIComponent(JSON.stringify([{ key: "workers_scripts", type: "edit" }]))}&accountId=*&zoneId=all&name=tiny-kvm`;
+const NEW_TOKEN = `${TOKENS}?permissionGroupKeys=${encodeURIComponent(JSON.stringify([{ key: "workers_scripts", type: "edit" }]))}&accountId=*&zoneId=all&name=termlet`;
 
 const pageHead = (title, sub = "") => `<div class="page-head">${LOGO}<h1>${title}</h1>${sub ? `<p class="muted">${sub}</p>` : ""}</div>`;
 const backHead = (title, sub = "") =>
@@ -48,7 +48,7 @@ class SetupPage {
   async post(what, data, button) {
     const label = button?.innerHTML;
     if (button) (button.disabled = true), (button.innerHTML = busyLabel("Saving"));
-    const res = await Net.setupPost(what, data).catch(() => ({ error: "Could not reach tiny-kvm" }));
+    const res = await Net.setupPost(what, data).catch(() => ({ error: "Could not reach termlet" }));
     if (button) (button.disabled = false), (button.innerHTML = label);
     if (res.status === 200) await this.refresh();
     return res;
@@ -62,7 +62,7 @@ class SetupPage {
   }
 
   busy() {
-    root.innerHTML = pageHead("Setup is open on another device", "It frees up after 5 idle minutes, or when tiny-kvm restarts");
+    root.innerHTML = pageHead("Setup is open on another device", "It frees up after 5 idle minutes, or when termlet restarts");
   }
 
   wifi() {
@@ -83,7 +83,7 @@ class SetupPage {
 
   async join(ssid, pass) {
     this.list.setBusy(true);
-    const res = await Net.join(ssid, pass).catch(() => ({ error: "Could not reach tiny-kvm" }));
+    const res = await Net.join(ssid, pass).catch(() => ({ error: "Could not reach termlet" }));
     const st = res.error ? { state: "failed", reason: res.error } : await Net.waitForJoin(ssid);
     if (st.state === "joined") return this.refresh();
     this.list.setBusy(false);
@@ -93,8 +93,8 @@ class SetupPage {
   mode() {
     const row = (id, icon, title, line) =>
       `<div class="item" data-mode="${id}"><div class="row" tabindex="0" role="radio"><span class="tile-ico">${icon}</span><span class="txt"><b>${title}</b><span>${line}</span></span><span class="radio"></span></div></div>`;
-    root.innerHTML = `${pageHead("How will you reach tiny-kvm?")}<div class="stack">
-      <div class="panel choice">${row("home", I.home, "Home network only", "Sign in with a password at tiny-kvm.local")}${row("anywhere", I.globe, "From anywhere", "With a passkey, through Cloudflare")}</div>
+    root.innerHTML = `${pageHead("How will you reach termlet?")}<div class="stack">
+      <div class="panel choice">${row("home", I.home, "Home network only", "Sign in with a password at termlet.local")}${row("anywhere", I.globe, "From anywhere", "With a passkey, through Cloudflare")}</div>
       <p class="errtxt" hidden></p><button class="btn primary" id="go">Continue</button></div>`;
     let picked = "anywhere";
     const mark = () => root.querySelectorAll("[data-mode]").forEach((el) => el.classList.toggle("picked", el.dataset.mode === picked));
@@ -176,12 +176,12 @@ class SetupPage {
     input.focus();
   }
 
-  // Reuse a Worker that tiny-kvm made, or name a new one. A refused name comes back as st.error.
+  // Reuse a Worker that termlet made, or name a new one. A refused name comes back as st.error.
   worker(st) {
     const mine = st.workers;
-    const typed = this.workerName ?? (mine.length ? "" : "tiny-kvm");
+    const typed = this.workerName ?? (mine.length ? "" : "termlet");
     let picked = st.error || !mine.length ? "" : mine[0].name;
-    const field = `<label class="input${st.error ? " err" : ""}"><input id="name" value="${esc(typed)}" placeholder="tiny-kvm" aria-label="Worker name" maxlength="63" autocomplete="off" spellcheck="false"><span class="suffix">.${esc(st.sub)}.workers.dev</span></label>`;
+    const field = `<label class="input${st.error ? " err" : ""}"><input id="name" value="${esc(typed)}" placeholder="termlet" aria-label="Worker name" maxlength="63" autocomplete="off" spellcheck="false"><span class="suffix">.${esc(st.sub)}.workers.dev</span></label>`;
     const row = (name, line) =>
       `<div class="item" data-name="${esc(name)}"><div class="row slim" tabindex="0" role="radio"><span class="txt"><b>${esc(name || "New Worker")}</b>${line ? `<span>${line}</span>` : ""}</span><span class="radio"></span></div>${name ? "" : `<div class="inrow">${field}</div>`}</div>`;
     const list = mine.length ? `<div class="panel choice">${mine.map((w) => row(w.name, used(w.modified))).join("")}${row("", "")}</div>` : field;

@@ -41,8 +41,8 @@ class SetupApi {
   // Whether this request comes from the browser that holds setup.
   bool holds() {
     String c = server_->header("Cookie");
-    int at = c.indexOf("tkvm_setup=");
-    if (claim_.isEmpty() || at < 0 || c.substring(at + 11, at + 11 + claim_.length()) != claim_) return false;
+    int at = c.indexOf("termlet_setup=");
+    if (claim_.isEmpty() || at < 0 || c.substring(at + 14, at + 14 + claim_.length()) != claim_) return false;
     seen_ = millis();
     return true;
   }
@@ -73,7 +73,7 @@ class SetupApi {
       if (!claim_.isEmpty() && millis() - seen_ < CLAIM_IDLE_MS) return reply(200, "{\"step\":\"busy\"}");
       claim_ = String(esp_random(), HEX) + String(esp_random(), HEX) + String(esp_random(), HEX);
       seen_ = millis();
-      server_->sendHeader("Set-Cookie", "tkvm_setup=" + claim_ + "; Path=/; HttpOnly; SameSite=Strict");
+      server_->sendHeader("Set-Cookie", "termlet_setup=" + claim_ + "; Path=/; HttpOnly; SameSite=Strict");
     }
     String step = currentStep();
     String out = "{\"step\":\"" + step + "\",\"ssid\":" + Json::str(settings_.ssid) + ",\"ip\":" + Json::str(net_.ip()) +
@@ -120,7 +120,7 @@ class SetupApi {
     return out + "]";
   }
 
-  // The tiny-kvm Workers in the account, and why the last name was refused.
+  // The termlet Workers in the account, and why the last name was refused.
   String workers() {
     String out = ",\"sub\":" + Json::str(deploy_.subdomain()) + ",\"error\":" + Json::str(deploy_.workerError()) + ",\"workers\":[";
     bool first = true;

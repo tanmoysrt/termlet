@@ -5,7 +5,7 @@
 #include <mutex>
 
 // The target's serial console. It keeps the last HISTORY_SIZE bytes of output for new
-// terminals. Messages from the target's bridge (ESC _ tkvm;... ESC \) are taken out of the
+// terminals. Messages from the target's bridge (ESC _ termlet;... ESC \) are taken out of the
 // stream and passed to onMessage. In home network mode it also serves terminals on a WebSocket port: binary frames
 // are terminal data, text frames are control messages for the page. The relay's terminals
 // (Tunnel.h) use onOutput, readHistory and write from their own task.
@@ -72,8 +72,8 @@ class SerialBridge {
   Output output_;
   Message message_;
   // The message filter: how much of MARK matched, and the message being read.
-  static constexpr const char *MARK = "\x1b_tkvm;";
-  static constexpr size_t MARK_LEN = 7, MESSAGE_MAX = 128;
+  static constexpr const char *MARK = "\x1b_termlet;";
+  static constexpr size_t MARK_LEN = 11, MESSAGE_MAX = 128;
   size_t marked_ = 0;
   bool inMessage_ = false, escaped_ = false;
   String msg_;

@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>tiny-kvm</title>
+<title>termlet</title>
 <link rel="icon" href="logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="ui.css">
 </head>
 <body class="page">
 <div class="col">
-  <div class="page-head"><svg class="logo" viewBox="0 0 512 512" role="img" aria-label="tiny-kvm"><rect class="tile" width="512" height="512" rx="104"/><path class="mark" d="M148 164 L244 256 L148 348"/><path class="go" d="M288 348 H372"/></svg><h1>Sign in to tiny-kvm</h1></div>
+  <div class="page-head"><svg class="logo" viewBox="0 0 512 512" role="img" aria-label="termlet"><rect class="tile" width="512" height="512" rx="104"/><path class="mark" d="M148 164 L244 256 L148 348"/><path class="go" d="M288 348 H372"/></svg><h1>Sign in to termlet</h1></div>
   <div class="stack" id="form"></div>
 </div>
 <script src="net.js"></script>
@@ -20,7 +20,7 @@ const form = new PasswordForm(document.getElementById("form"), {
   onSubmit: async (pass) => {
     if (!pass) return form.setError("Enter the password");
     form.setBusy(true);
-    const res = await Net.login(pass).catch(() => ({ error: "Could not reach tiny-kvm" }));
+    const res = await Net.login(pass).catch(() => ({ error: "Could not reach termlet" }));
     if (res.status === 200) return location.replace("/");
     form.setBusy(false);
     if (res.status === 429) return form.lock(res.wait);

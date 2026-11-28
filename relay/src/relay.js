@@ -8,7 +8,7 @@ const HTTP_TIMEOUT_MS = 20000;
 // The board's web server answers one request at a time. Keep a few in flight, queue the rest.
 const MAX_HTTP_STREAMS = 4;
 const MAX_BODY = 16 * 1024;
-const OFFLINE = "tiny-kvm is offline";
+const OFFLINE = "termlet is offline";
 
 // One board and the browsers that talk to it. The board and each terminal are hibernatable
 // WebSockets: the board's socket has the tag "board", terminals have "term", their stream id and
@@ -85,7 +85,7 @@ export class Relay extends DurableObject {
       };
       const timer = setTimeout(() => {
         this.board()?.send(encode(T.CLOSE, id));
-        finish(new Response("tiny-kvm did not answer", { status: 504 }));
+        finish(new Response("termlet did not answer", { status: 504 }));
       }, HTTP_TIMEOUT_MS);
       this.http.set(id, {
         frame: (f) => {
@@ -93,7 +93,7 @@ export class Relay extends DurableObject {
             this.board()?.send(encode(T.CLOSE, id));
             finish(reader.response());
           } else if (f.type === T.CLOSE) {
-            finish(reader.started ? reader.response() : new Response("tiny-kvm closed the request", { status: 502 }));
+            finish(reader.started ? reader.response() : new Response("termlet closed the request", { status: 502 }));
           }
         },
         drop: () => finish(offline(url)),

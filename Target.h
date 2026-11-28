@@ -5,8 +5,8 @@
 #include "Json.h"
 
 // The computer on the other end of the serial cable. Its bridge (target/console) says
-// "hi;NAME;CARDS" every few seconds, so tiny-kvm knows it is up and which network cards it
-// has. Messages ride in the serial stream as ESC _ tkvm;... ESC \ (SerialBridge strips them).
+// "hi;NAME;CARDS" every few seconds, so termlet knows it is up and which network cards it
+// has. Messages ride in the serial stream as ESC _ termlet;... ESC \ (SerialBridge strips them).
 // Read from the loop task and the tunnel task, so state sits behind a lock.
 class Target {
  public:
@@ -14,7 +14,7 @@ class Target {
 
   void begin(Write write) { write_ = write; }
 
-  // A message from the bridge, without its ESC _ tkvm; and ESC \.
+  // A message from the bridge, without its ESC _ termlet; and ESC \.
   void message(const String &msg) {
     if (!msg.startsWith("hi;")) return;
     int split = msg.indexOf(';', 3);
@@ -61,7 +61,7 @@ class Target {
 
   void send(const String &msg) {
     if (!write_) return;
-    String out = "\x1b_tkvm;" + msg + "\x1b\\";
+    String out = "\x1b_termlet;" + msg + "\x1b\\";
     write_((const uint8_t *)out.c_str(), out.length());
   }
 

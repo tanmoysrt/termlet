@@ -7,13 +7,13 @@
 #include "Cloudflare.h"
 
 // Deploys the relay (data/relay.js, built from relay/) to the owner's Cloudflare account, as a
-// Worker on their workers.dev address. The owner picks the Worker: one tiny-kvm made before, or a
+// Worker on their workers.dev address. The owner picks the Worker: one termlet made before, or a
 // new name. Runs in its own task; the setup page polls it. The API token lives in RAM only until
 // setup moves on.
 class RelayDeploy {
  public:
   enum class State : uint8_t { Idle, Running, NeedAccount, NeedSubdomain, NeedWorker, Failed, Done };
-  enum Step : uint8_t { CHECK, UPLOAD, ENABLE };  // the last step, "Connect tiny-kvm", is the tunnel's
+  enum Step : uint8_t { CHECK, UPLOAD, ENABLE };  // the last step, "Connect termlet", is the tunnel's
   struct Account {
     String id, name;
   };
@@ -49,7 +49,7 @@ class RelayDeploy {
     launch();
   }
 
-  // A Worker this account may use: one tiny-kvm made, or a free name. Checked in the task.
+  // A Worker this account may use: one termlet made, or a free name. Checked in the task.
   void chooseWorker(const String &name) {
     if (state_ != State::NeedWorker) return;
     lock_.lock();
@@ -92,7 +92,7 @@ class RelayDeploy {
   }
 
  private:
-  static constexpr const char *TAG = "tiny-kvm";
+  static constexpr const char *TAG = "termlet";
   static constexpr const char *TOKEN_ERROR = "This token can't edit Workers. Make one with the Open button.";
 
   std::atomic<State> state_{State::Idle};
@@ -135,7 +135,7 @@ class RelayDeploy {
     state_ = State::Done;
   }
 
-  // Without a name yet, list the Workers tiny-kvm made and ask. With one, make sure it is free
+  // Without a name yet, list the Workers termlet made and ask. With one, make sure it is free
   // or ours: another Worker of the owner's is never replaced.
   bool pickWorker(Cloudflare &cf) {
     String name = copy(worker_);
@@ -165,7 +165,7 @@ class RelayDeploy {
     return false;
   }
 
-  // tiny-kvm tags its uploads; older ones are known by the Relay Durable Object class. Works on a
+  // termlet tags its uploads; older ones are known by the Relay Durable Object class. Works on a
   // Worker from the list and on a Worker's settings.
   static bool madeByUs(cJSON *worker) {
     cJSON *item;
@@ -228,7 +228,7 @@ class RelayDeploy {
   }
 
   static String metadata(const String &token) {
-    return "{\"main_module\":\"relay.js\",\"compatibility_date\":\"2026-11-01\",\"tags\":[\"tiny-kvm\"],"
+    return "{\"main_module\":\"relay.js\",\"compatibility_date\":\"2026-11-01\",\"tags\":[\"termlet\"],"
            "\"bindings\":[{\"type\":\"durable_object_namespace\",\"name\":\"RELAY\",\"class_name\":\"Relay\"},"
            "{\"type\":\"secret_text\",\"name\":\"BOARD_TOKEN\",\"text\":\"" + token + "\"}],"
            "\"migrations\":{\"new_tag\":\"v1\",\"new_sqlite_classes\":[\"Relay\"]}}";

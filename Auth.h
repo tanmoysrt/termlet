@@ -11,7 +11,7 @@ class Auth {
   enum class Check { Ok, Wrong, Locked };
 
   void begin() {
-    prefs_.begin("tiny-kvm", true);
+    prefs_.begin("termlet", true);
     hasPassword_ = prefs_.getBytes("salt", salt_, sizeof(salt_)) == sizeof(salt_) &&
                    prefs_.getBytes("hash", hash_, sizeof(hash_)) == sizeof(hash_);
     prefs_.end();
@@ -23,7 +23,7 @@ class Auth {
   String setPassword(const String &pass) {
     esp_fill_random(salt_, sizeof(salt_));
     derive(pass, hash_);
-    prefs_.begin("tiny-kvm", false);
+    prefs_.begin("termlet", false);
     prefs_.putBytes("salt", salt_, sizeof(salt_));
     prefs_.putBytes("hash", hash_, sizeof(hash_));
     prefs_.end();
@@ -86,8 +86,8 @@ class Auth {
     return (lockedUntil_ - millis() + 999) / 1000;
   }
 
-  static String cookieFor(const String &token) { return "tkvm=" + token + "; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000"; }
-  static String clearCookie() { return "tkvm=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"; }
+  static String cookieFor(const String &token) { return "termlet=" + token + "; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000"; }
+  static String clearCookie() { return "termlet=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"; }
 
  private:
   static constexpr int ITERATIONS = 10000;
@@ -142,10 +142,10 @@ class Auth {
   }
 
   static String tokenFrom(const String &cookies) {
-    int at = cookies.indexOf("tkvm=");
+    int at = cookies.indexOf("termlet=");
     if (at < 0) return "";
     int end = cookies.indexOf(';', at);
-    return cookies.substring(at + 5, end < 0 ? cookies.length() : end);
+    return cookies.substring(at + 8, end < 0 ? cookies.length() : end);
   }
 
   // Constant time, so the compare does not leak how many bytes matched.

@@ -90,10 +90,10 @@ class ChangeView extends MenuPage {
 
   async join(ssid, pass) {
     this.list.setBusy(true);
-    const res = await Net.join(ssid, pass).catch(() => ({ error: "Could not reach tiny-kvm" }));
+    const res = await Net.join(ssid, pass).catch(() => ({ error: "Could not reach termlet" }));
     const st = res.error ? { state: "failed", reason: res.error } : await Net.waitForJoin(ssid);
     if (!this.shown) return;
-    if (st.state === "joined") return this.note(Account.anywhere ? `tiny-kvm moved to ${esc(ssid)}. It reconnects in a moment.` : `tiny-kvm moved to ${esc(ssid)}. Open ${esc(st.host)} on that network.`);
+    if (st.state === "joined") return this.note(Account.anywhere ? `termlet moved to ${esc(ssid)}. It reconnects in a moment.` : `termlet moved to ${esc(ssid)}. Open ${esc(st.host)} on that network.`);
     this.list.setBusy(false);
     this.list.setError(st.reason);
   }
@@ -195,7 +195,7 @@ class PasswordView extends MenuPage {
     const [current, pass, confirm] = this.inputs.map((i) => i.value);
     if (pass.length < 8) return this.fail("Use at least 8 characters", 1);
     if (pass !== confirm) return this.fail("Passwords don't match", 2);
-    const res = await this.withBusy(btn, "Saving", () => Account.post("password/change", { current, pass })).catch(() => ({ error: "Could not reach tiny-kvm" }));
+    const res = await this.withBusy(btn, "Saving", () => Account.post("password/change", { current, pass })).catch(() => ({ error: "Could not reach termlet" }));
     if (res.status === 429) return this.fail(`Too many tries. Wait ${res.wait} s.`, 0);
     if (res.status !== 200) return this.fail(res.error || "Could not save", 0);
     this.inputs.forEach((i) => (i.value = ""));

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Bridges the tiny-kvm board's serial port to the pty /dev/tiny-kvm-tty.
+"""Bridges the termlet board's serial port to the pty /dev/termlet-tty.
 
 The port is opened and configured once: any open, reconfigure or close pulses
 DTR/RTS, which drive the ESP32's EN and GPIO0 and reset it.
 
-Messages ride in-band as ESC _ tkvm;NAME;ARGS ESC \\. From the board:
+Messages ride in-band as ESC _ termlet;NAME;ARGS ESC \\. From the board:
   resize;ROWS;COLS   the browser's terminal size, applied to the pty
   ping               answer with hi now (the Connect button)
   sysrq;reboot|off   sync, remount read-only, then reboot or power off
@@ -25,9 +25,9 @@ import time
 import tty
 
 PORTS = ["/dev/serial/by-id/usb-Silicon_Labs_CP210*", "/dev/serial/by-id/usb-1a86_*"]
-LINK = "/dev/tiny-kvm-tty"
-MARKER = b"\x1b_tkvm;"
-MESSAGE = re.compile(rb"\x1b_tkvm;([a-z]{1,16})((?:;[0-9a-z]{0,16}){0,4})\x1b\\")
+LINK = "/dev/termlet-tty"
+MARKER = b"\x1b_termlet;"
+MESSAGE = re.compile(rb"\x1b_termlet;([a-z]{1,16})((?:;[0-9a-z]{0,16}){0,4})\x1b\\")
 HOLD_SECONDS = 0.05  # max wait for the rest of a split message
 HELLO_SECONDS = 5
 SYSRQ = {b"reboot": b"sub", b"off": b"suo"}  # sync, unmount (read-only), then b or o
@@ -57,11 +57,11 @@ class Bridge:
                 self.from_board(read_serial(self.serial))
             if self.master in ready:
                 # Output that looks like our messages must not reach the board as one.
-                write_all(self.serial, self.read_pty().replace(MARKER, b"\x1b_tkvx;"))
+                write_all(self.serial, self.read_pty().replace(MARKER, b"\x1b_termlex;"))
 
     def hello(self):
         name = re.sub(r"[^0-9a-z-]", "", socket.gethostname().split(".")[0].lower())[:16] or "target"
-        write_all(self.serial, b"\x1b_tkvm;hi;" + name.encode() + b";" + cards() + b"\x1b\\")
+        write_all(self.serial, b"\x1b_termlet;hi;" + name.encode() + b";" + cards() + b"\x1b\\")
         self.next_hello = time.monotonic() + HELLO_SECONDS
 
     def from_board(self, data):
@@ -140,7 +140,7 @@ def find_port():
         found = sorted(glob.glob(pattern))
         if found:
             return found[0]
-    raise OSError(errno.ENODEV, "no tiny-kvm board found")
+    raise OSError(errno.ENODEV, "no termlet board found")
 
 
 def held_tail(buf):
@@ -191,5 +191,5 @@ if __name__ == "__main__":
     try:
         Bridge().run()
     except OSError as e:
-        print(f"tiny-kvm console: {e}", file=sys.stderr)
+        print(f"termlet console: {e}", file=sys.stderr)
         sys.exit(1)

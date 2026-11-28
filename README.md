@@ -1,6 +1,6 @@
-# tiny-kvm
+# termlet
 
-tiny-kvm gives you the console of a computer in a web browser. It is an ESP32 board on a USB cable, not a separate computer.
+termlet gives you the console of a computer in a web browser. It is an ESP32 board on a USB cable, not a separate computer.
 
 Plug the board into a USB port of the computer that you want to control. This computer is called the target. The board shows the target's login prompt in a browser terminal, at home or from anywhere.
 
@@ -8,12 +8,12 @@ Plug the board into a USB port of the computer that you want to control. This co
 
 - **Terminal in the browser.** You sign in to the target as on a local screen. Several terminals can be open at the same time. A new terminal shows the last 8 KB of output.
 - **Two ways to connect.**
-  - *Home network only:* open `tiny-kvm.local` and sign in with a password.
+  - *Home network only:* open `termlet.local` and sign in with a password.
   - *From anywhere:* open your own `workers.dev` address and sign in with a passkey. The board connects out to a relay on your Cloudflare account. You do not open ports on your router.
 - **Target status.** The console shows when the target is online. When it stops answering, a card tells you, with a Connect button.
 - **Restart and power off.** The target menu restarts or stops the target. Each action asks for a second tap.
 - **Wake-on-LAN.** Pick the target's network card, a device found on your network, or a MAC address. Then the Wake button turns on the target. This is off until you set it.
-- **Setup from a phone.** The board starts a Wi-Fi hotspot called `tiny-kvm-1.0`. The setup page joins your Wi-Fi network, creates the password or deploys the relay, and adds the first passkey.
+- **Setup from a phone.** The board starts a Wi-Fi hotspot called `termlet-1.0`. The setup page joins your Wi-Fi network, creates the password or deploys the relay, and adds the first passkey.
 - **Reset.** Hold the BOOT button for 10 seconds to start setup again. The LED flickers while you hold it and blinks three times before the board restarts.
 
 ## How it works
@@ -34,7 +34,7 @@ The board deploys the relay itself during setup. It needs a Cloudflare API token
 
 1. Flash the firmware and the web files (see [Build](#build)).
 2. Plug the board into the target.
-3. Join the `tiny-kvm-1.0` hotspot and follow the setup page.
+3. Join the `termlet-1.0` hotspot and follow the setup page.
 4. On the target, run the installer that the console shows:
 
    ```
@@ -66,13 +66,13 @@ arduino-cli compile --upload -p /dev/ttyUSB0 .   # firmware, with partitions.csv
 ./upload-fs.sh                                    # web files, relay.js and target.sh
 ```
 
-Stop the bridge on the target before you flash, because it holds the serial port.
+Stop the bridge on the target (`systemctl stop termlet-console`) before you flash, because it holds the serial port.
 
 ## Files
 
 | Path | Contents |
 |---|---|
-| `tiny-kvm.ino` | Start-up and the main loop |
+| `termlet.ino` | Start-up and the main loop |
 | `WifiLink.h`, `Settings.h`, `Auth.h` | Wi-Fi, saved settings, password and sessions |
 | `SerialBridge.h`, `Target.h` | Serial to terminals, target status and commands |
 | `WebUi.h`, `SetupApi.h` | Web server and setup API |

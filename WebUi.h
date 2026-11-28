@@ -222,7 +222,7 @@ class WebUi {
   void notFound() {
     if (!net_.hotspotUp()) return (void)server_->send(404, "text/plain", "Not found");
     server_->sendHeader("Location", "http://192.168.4.1/");
-    server_->send(302, "text/html", "<a href=\"http://192.168.4.1/\">Set up tiny-kvm</a>");
+    server_->send(302, "text/html", "<a href=\"http://192.168.4.1/\">Set up termlet</a>");
   }
 
   // On the hotspot, a request for any other site is a phone or browser looking for the

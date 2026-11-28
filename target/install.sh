@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Install the tiny-kvm serial console on the target: sudo ./install.sh
-# The board also serves a one-file copy of this folder: curl -fsSL <tiny-kvm>/target.sh | sudo bash
+# Install the termlet serial console on the target: sudo ./install.sh
+# The board also serves a one-file copy of this folder: curl -fsSL <termlet>/target.sh | sudo bash
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -8,15 +8,15 @@ command -v python3 >/dev/null || { echo "python3 is missing" >&2; exit 1; }
 
 # A getty directly on the port would reset the board.
 systemctl disable --now serial-getty@ttyUSB0.service 2>/dev/null || true
-systemctl stop tiny-kvm-console.service 2>/dev/null || true
+systemctl stop termlet-console.service 2>/dev/null || true
 
-install -D -m 755 console /usr/local/lib/tiny-kvm/console
-install -m 644 tiny-kvm-console.service tiny-kvm-getty.service /etc/systemd/system/
+install -D -m 755 console /usr/local/lib/termlet/console
+install -m 644 termlet-console.service termlet-getty.service /etc/systemd/system/
 if command -v selinuxenabled >/dev/null && selinuxenabled; then
-  semodule -i selinux/tiny_kvm.pp
+  semodule -i selinux/termlet.pp
 fi
 
-# Wake-on-LAN: let the network cards wake this computer. tiny-kvm only sends the packet when the
+# Wake-on-LAN: let the network cards wake this computer. termlet only sends the packet when the
 # owner turns it on in the console. Wired also needs Wake on LAN on in the BIOS.
 if command -v nmcli >/dev/null; then
   nmcli -t -f NAME,TYPE connection show | while IFS=: read -r name type; do
@@ -28,6 +28,6 @@ if command -v nmcli >/dev/null; then
 fi
 
 systemctl daemon-reload
-systemctl enable tiny-kvm-getty.service
-systemctl enable --now tiny-kvm-console.service
-echo "bridge: $(systemctl is-active tiny-kvm-console.service), login prompt: $(systemctl is-active tiny-kvm-getty.service)"
+systemctl enable termlet-getty.service
+systemctl enable --now termlet-console.service
+echo "bridge: $(systemctl is-active termlet-console.service), login prompt: $(systemctl is-active termlet-getty.service)"

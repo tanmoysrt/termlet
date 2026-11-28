@@ -8,7 +8,7 @@ const encoder = new TextEncoder();
 
 export async function requestBytes(req, url) {
   const body = new Uint8Array(await req.arrayBuffer());
-  let head = `${req.method} ${url.pathname}${url.search} HTTP/1.1\r\nHost: tiny-kvm\r\nConnection: close\r\n`;
+  let head = `${req.method} ${url.pathname}${url.search} HTTP/1.1\r\nHost: termlet\r\nConnection: close\r\n`;
   for (const name of FORWARD) {
     const value = req.headers.get(name);
     if (value) head += `${name}: ${value}\r\n`;

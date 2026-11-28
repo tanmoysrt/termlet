@@ -60,7 +60,7 @@ class Cloudflare {
 
  private:
   static constexpr const char *HOST = "api.cloudflare.com";
-  static constexpr const char *BOUNDARY = "tiny-kvm-7d3f9a";
+  static constexpr const char *BOUNDARY = "termlet-7d3f9a";
   static constexpr size_t MAX_REPLY = 24 * 1024;
   String token_;
 
@@ -71,7 +71,7 @@ class Cloudflare {
     tls.setTimeout(20000);       // milliseconds: connect and each read
     tls.setHandshakeTimeout(30);  // seconds
     if (!tls.connect(HOST, 443)) return reply;
-    tls.printf("%s /client/v4%s HTTP/1.0\r\nHost: %s\r\nAuthorization: Bearer %s\r\nUser-Agent: tiny-kvm\r\n", method, path.c_str(), HOST, token_.c_str());
+    tls.printf("%s /client/v4%s HTTP/1.0\r\nHost: %s\r\nAuthorization: Bearer %s\r\nUser-Agent: termlet\r\n", method, path.c_str(), HOST, token_.c_str());
     if (body) tls.printf("Content-Type: %s\r\nContent-Length: %u\r\n", type.c_str(), (unsigned)len);
     tls.print("\r\n");
     if (body) body(tls);

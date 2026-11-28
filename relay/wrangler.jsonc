@@ -1,5 +1,5 @@
 {
-  "name": "tiny-kvm",
+  "name": "termlet",
   "main": "src/index.js",
   "compatibility_date": "2026-11-01",
   "durable_objects": {

@@ -11,8 +11,8 @@
 #include "SetupApi.h"
 #include "ResetButton.h"
 
-const char *HOSTNAME = "tiny-kvm";
-const char *HOTSPOT = "tiny-kvm-1.0";
+const char *HOSTNAME = "termlet";
+const char *HOTSPOT = "termlet-1.0";
 const int LED_PIN = 2;
 const int RESET_PIN = 0;
 const unsigned long TARGET_BAUD = 115200;

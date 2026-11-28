@@ -56,7 +56,7 @@ class TargetCard {
   card(info) {
     if (Target.of(info).seen < 0) {
       const cmd = `curl -fsSL ${info.mode === "anywhere" ? "https" : "http"}://${info.host}/target.sh | sudo bash`;
-      return `<div class="card">${tile(I.term)}<h2>Set up the target</h2><p class="muted">Run this on the computer tiny-kvm is plugged into.</p>
+      return `<div class="card">${tile(I.term)}<h2>Set up the target</h2><p class="muted">Run this on the computer termlet is plugged into.</p>
         <div class="cmd"><code>${esc(cmd)}</code><button class="btn icon ghost" data-copy="${esc(cmd)}" aria-label="Copy command">${I.copy}</button></div></div>`;
     }
     const since = new Date(Date.now() - Target.of(info).seen * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
@@ -166,7 +166,7 @@ class WolView extends MenuPage {
     const mac = manual ? $("wol-mac").value.trim() : this.picked;
     const label = manual ? "MAC" : $("pop").querySelector(`[data-mac="${this.picked}"]`)?.dataset.label || "";
     if (!mac) return this.note("Enter a MAC address", true);
-    const res = await this.withBusy(btn, "Saving", () => post("/api/wol", { mac, label })).catch(() => ({ error: "Could not reach tiny-kvm" }));
+    const res = await this.withBusy(btn, "Saving", () => post("/api/wol", { mac, label })).catch(() => ({ error: "Could not reach termlet" }));
     if (res.status !== 200) return this.note(esc(res.error || "Could not save"), true);
     this.status.info.wol = { mac: mac.toLowerCase(), label };
     if (this.shown) this.status.showDetails();

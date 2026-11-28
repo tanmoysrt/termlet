@@ -29,7 +29,7 @@ const I = {
   laptop: svg('<rect x="3" y="3.5" width="10" height="7" rx="1"/><path d="M1.5 12.5h13"/>'),
 };
 
-const LOGO = '<svg class="logo" viewBox="0 0 512 512" role="img" aria-label="tiny-kvm"><rect class="tile" width="512" height="512" rx="104"/><path class="mark" d="M148 164 L244 256 L148 348"/><path class="go" d="M288 348 H372"/></svg>';
+const LOGO = '<svg class="logo" viewBox="0 0 512 512" role="img" aria-label="termlet"><rect class="tile" width="512" height="512" rx="104"/><path class="mark" d="M148 164 L244 256 L148 348"/><path class="go" d="M288 348 H372"/></svg>';
 
 // A key/value row with an optional copy button, as in the console menu and on Setup complete.
 function kvRow(k, v, copy) {

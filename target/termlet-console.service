@@ -1,0 +1,11 @@
+[Unit]
+Description=termlet serial console bridge
+Wants=termlet-getty.service
+
+[Service]
+ExecStart=/usr/local/lib/termlet/console
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

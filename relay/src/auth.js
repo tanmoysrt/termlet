@@ -1,7 +1,7 @@
 import { randomId, sha256hex, challengeOf, verifyRegistration, verifyAssertion } from "./webauthn.js";
 import { PASSKEY_JS } from "./pages.js";
 
-const COOKIE = "__Host-tkvm";
+const COOKIE = "__Host-termlet";
 const SESSION_MS = 30 * 24 * 3600e3;
 const CHALLENGE_MS = 5 * 60e3;
 const CODE_TRIES = 5;
@@ -90,8 +90,8 @@ export class Auth {
     return json({
       publicKey: {
         challenge: await this.challenge("enroll", code),
-        rp: { id: expect.rpId, name: "tiny-kvm" },
-        user: { id: await this.userHandle(), name: "tiny-kvm", displayName: "tiny-kvm" },
+        rp: { id: expect.rpId, name: "termlet" },
+        user: { id: await this.userHandle(), name: "termlet", displayName: "termlet" },
         pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
         authenticatorSelection: { residentKey: "required", userVerification: "required" },
         attestation: "none",
@@ -159,12 +159,12 @@ export class Auth {
 
   async checkCode(code) {
     const c = await this.storage.get("code");
-    if (!c || c.expires < Date.now() || c.tries >= CODE_TRIES) return "The code expired. Get a new one on tiny-kvm.";
+    if (!c || c.expires < Date.now() || c.tries >= CODE_TRIES) return "The code expired. Get a new one on termlet.";
     if ((await sha256hex(code)) === c.hash) return null;
     c.tries++;
     await this.storage.put("code", c);
     const left = CODE_TRIES - c.tries;
-    return left > 0 ? `Wrong code. ${left} ${left === 1 ? "try" : "tries"} left.` : "Wrong code. Get a new one on tiny-kvm.";
+    return left > 0 ? `Wrong code. ${left} ${left === 1 ? "try" : "tries"} left.` : "Wrong code. Get a new one on termlet.";
   }
 
   // Forget every passkey and session: the board was set up again.

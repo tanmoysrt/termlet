@@ -1,7 +1,7 @@
 #pragma once
 #include <Preferences.h>
 
-// What tiny-kvm keeps across reboots, in the NVS namespace "tiny-kvm". The password hash is
+// What termlet keeps across reboots, in the NVS namespace "termlet". The password hash is
 // kept there too, by Auth. Setup is done only when every step worked: Wi-Fi, the way in, and
 // its first sign-in. Change these only from the loop task.
 class Settings {
@@ -62,7 +62,7 @@ class Settings {
     write([&] { prefs_.putBool("done", done = true); });
   }
 
-  // Back to setup. Wi-Fi stays, so setup starts at "How will you reach tiny-kvm?".
+  // Back to setup. Wi-Fi stays, so setup starts at "How will you reach termlet?".
   void resetSetup() {
     write([&] {
       for (const char *key : {"mode", "done", "relay_host", "relay_token", "relay_new", "salt", "hash"}) prefs_.remove(key);
@@ -70,7 +70,7 @@ class Settings {
   }
 
  private:
-  static constexpr const char *NS = "tiny-kvm";
+  static constexpr const char *NS = "termlet";
   Preferences prefs_;
 
   template <typename F>
