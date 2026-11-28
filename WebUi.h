@@ -187,7 +187,7 @@ class WebUi {
   bool foreignHost() {
     if (!net_.hotspotUp()) return false;
     String host = server_->hostHeader();
-    return host != "192.168.4.1" && host != String(net_.host()) + ".local";
+    return host != "192.168.4.1" && host != net_.ip() && host != String(net_.host()) + ".local";
   }
 
   // upload-fs.sh writes a build id to /version.
