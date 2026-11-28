@@ -93,7 +93,7 @@ class RelayDeploy {
 
  private:
   static constexpr const char *TAG = "tiny-kvm";
-  static constexpr const char *TOKEN_ERROR = "This token can't edit Workers. Use the Edit Cloudflare Workers template.";
+  static constexpr const char *TOKEN_ERROR = "This token can't edit Workers. Make one with the Open button.";
 
   std::atomic<State> state_{State::Idle};
   std::atomic<uint8_t> step_{CHECK};

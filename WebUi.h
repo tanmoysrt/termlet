@@ -5,7 +5,9 @@
 #include <memory>
 #include "Auth.h"
 #include "Json.h"
+#include "Lan.h"
 #include "Settings.h"
+#include "Target.h"
 #include "WifiLink.h"
 
 // HTTP: the pages, the static files and a small JSON API. Who may use the API depends on the
@@ -15,7 +17,8 @@
 //   anywhere  every request: the server listens on loopback only, and the relay signed them in
 class WebUi {
  public:
-  WebUi(Settings &settings, WifiLink &net, Auth &auth) : settings_(settings), net_(net), auth_(auth) {}
+  WebUi(Settings &settings, WifiLink &net, Auth &auth, Target &target, Lan &lan)
+      : settings_(settings), net_(net), auth_(auth), target_(target), lan_(lan) {}
 
   void begin(bool loopbackOnly, std::function<bool()> allowed) {
     allowed_ = allowed;
@@ -37,6 +40,8 @@ class WebUi {
     server_->on("/api/scan", HTTP_GET, [this] { if (allowedOr401()) sendScan(); });
     server_->on("/api/join", HTTP_GET, [this] { if (allowedOr401()) sendJoin(); });
     server_->on("/api/join", HTTP_POST, [this] { if (allowedOr401()) startJoin(); });
+    server_->on("/api/devices", HTTP_GET, [this] { if (allowedOr401()) sendDevices(); });
+    server_->on("/api/wol", HTTP_POST, [this] { if (allowedOr401()) saveWake(); });
     if (homeMode()) addPasswordRoutes();
   }
 
@@ -55,22 +60,32 @@ class WebUi {
   // Called when every session ends, to close open terminals too.
   void onSignOutAll(std::function<void()> fn) { signOutAll_ = fn; }
 
-  // Reply to a terminal's control message: "p<n>" is a latency ping, "" a new terminal.
-  // The tunnel task calls it too, so it only reads.
+  // Reply to a terminal's control message with the status. "p<n>" is a latency ping, "" a new
+  // terminal; the target actions are "c" (connect: ask the bridge to answer), "r" restart,
+  // "o" power off and "w" wake. The tunnel task calls it too, so it changes no settings.
   String control(const String &msg) {
-    if (!msg.isEmpty() && msg[0] != 'p') return "";
-    String n = msg.isEmpty() ? "0" : msg.substring(1);
+    String n = "0", act;
+    bool ok = true;
+    if (msg.startsWith("p")) n = msg.substring(1);
+    else if (msg == "c") act = msg, target_.probe();
+    else if (msg == "r") act = msg, ok = target_.sysrq("reboot");
+    else if (msg == "o") act = msg, ok = target_.sysrq("off");
+    else if (msg == "w") act = msg, ok = Lan::wake(settings_.wolMac);
+    else if (!msg.isEmpty()) return "";
     bool anywhere = settings_.anywhere();
     return "{\"n\":" + String(n.toInt()) + ",\"mode\":\"" + (anywhere ? "anywhere" : "home") + "\",\"ssid\":" + Json::str(WiFi.SSID()) +
            ",\"ip\":" + Json::str(net_.ip()) + ",\"host\":" + Json::str(anywhere ? settings_.relayHost : String(net_.host()) + ".local") +
            ",\"rssi\":" + String(WiFi.RSSI()) + ",\"up\":" + String(millis() / 1000) + ",\"heap\":" + String(ESP.getFreeHeap()) +
-           ",\"minHeap\":" + String(ESP.getMinFreeHeap()) + "}";
+           ",\"minHeap\":" + String(ESP.getMinFreeHeap()) + ",\"target\":" + target_.json() + ",\"wol\":{\"mac\":" + Json::str(settings_.wolMac) +
+           ",\"label\":" + Json::str(settings_.wolLabel) + "}" + (act.isEmpty() ? "" : ",\"act\":\"" + act + "\",\"ok\":" + (ok ? "true" : "false")) + "}";
   }
 
  private:
   Settings &settings_;
   WifiLink &net_;
   Auth &auth_;
+  Target &target_;
+  Lan &lan_;
   std::unique_ptr<WebServer> server_;
   std::function<bool()> allowed_;
   std::function<void()> signOutAll_;
@@ -178,6 +193,29 @@ class WebUi {
     sendJson(200, "{\"state\":\"" + String(STATES[(int)net_.joinState()]) + "\",\"ssid\":" + Json::str(net_.joinSsid()) +
                       ",\"reason\":" + Json::str(net_.failReason()) + ",\"ip\":" + Json::str(net_.ip()) +
                       ",\"host\":" + Json::str(String(net_.host()) + ".local") + "}");
+  }
+
+  // The devices an ARP sweep found; ?fresh starts a new sweep.
+  void sendDevices() {
+    if (server_->hasArg("fresh")) lan_.scan();
+    String out = "{\"scanning\":" + String(lan_.scanning() ? "true" : "false") + ",\"gateway\":" + Json::str(WiFi.gatewayIP().toString()) + ",\"devices\":[";
+    bool first = true;
+    for (const auto &d : lan_.found()) {
+      out += String(first ? "" : ",") + "{\"ip\":" + Json::str(IPAddress(d.ip).toString()) + ",\"mac\":\"" + Lan::formatMac(d.mac) + "\"}";
+      first = false;
+    }
+    sendJson(200, out + "]}");
+  }
+
+  // Wake-on-LAN: mac and a label to show, or no mac to turn it off.
+  void saveWake() {
+    String mac = server_->arg("mac"), label = server_->arg("label");
+    uint8_t m[6];
+    if (mac.isEmpty()) return settings_.saveWake("", ""), sendJson(200, "{}");
+    if (!Lan::parseMac(mac, m)) return sendJson(400, "{\"error\":\"Use a MAC address like aa:bb:cc:dd:ee:ff\"}");
+    label.trim();
+    settings_.saveWake(Lan::formatMac(m), label.substring(0, 32));
+    sendJson(200, "{}");
   }
 
   // On the hotspot every unknown URL goes to our page, so phones show it as a captive portal.

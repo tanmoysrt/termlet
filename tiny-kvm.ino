@@ -3,6 +3,8 @@
 #include "Auth.h"
 #include "WifiLink.h"
 #include "SerialBridge.h"
+#include "Lan.h"
+#include "Target.h"
 #include "WebUi.h"
 #include "Tunnel.h"
 #include "RelayDeploy.h"
@@ -20,7 +22,9 @@ Settings settings;
 Auth auth;
 WifiLink net(settings, HOSTNAME, HOTSPOT, LED_PIN);
 SerialBridge bridge;
-WebUi web(settings, net, auth);
+Target target;
+Lan lan;
+WebUi web(settings, net, auth, target, lan);
 Tunnel tunnel;
 RelayDeploy deploy;
 SetupApi setupApi(settings, net, auth, deploy, tunnel);
@@ -40,6 +44,8 @@ void setup() {
   net.begin(!anywhere);
   bridge.begin(TARGET_BAUD);
   bridge.onOutput([](const uint8_t *data, size_t len) { tunnel.feed(data, len); });
+  bridge.onMessage([](const String &msg) { target.message(msg); });
+  target.begin([](const uint8_t *data, size_t len) { bridge.write(data, len); });
 
   if (!settings.done) {
     web.begin(false, [] { return setupApi.holds(); });

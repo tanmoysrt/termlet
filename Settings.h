@@ -13,6 +13,7 @@ class Settings {
   bool done = false;
   String relayHost, relayToken;
   bool relayNew = false;  // deployed just now: the relay must forget passkeys from an earlier setup
+  String wolMac, wolLabel;  // Wake-on-LAN: off when wolMac is empty
 
   void begin() {
     prefs_.begin(NS, true);
@@ -23,6 +24,8 @@ class Settings {
     relayHost = prefs_.getString("relay_host", "");
     relayToken = prefs_.getString("relay_token", "");
     relayNew = prefs_.getBool("relay_new", false);
+    wolMac = prefs_.getString("wol_mac", "");
+    wolLabel = prefs_.getString("wol_label", "");
     prefs_.end();
   }
 
@@ -41,6 +44,13 @@ class Settings {
       prefs_.putString("relay_host", relayHost = host);
       prefs_.putString("relay_token", relayToken = token);
       prefs_.putBool("relay_new", relayNew = true);
+    });
+  }
+
+  void saveWake(const String &mac, const String &label) {
+    write([&] {
+      prefs_.putString("wol_mac", wolMac = mac);
+      prefs_.putString("wol_label", wolLabel = label);
     });
   }
 

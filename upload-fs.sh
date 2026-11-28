@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build the web files and write them to the board's LittleFS partition (the spiffs row of
 # partitions.csv). Pages, scripts and styles are stored gzipped; the web server sends the .gz.
-# relay.js is the Worker that setup deploys to Cloudflare; it is stored as is.
+# relay.js is the Worker that setup deploys to Cloudflare, and target.sh the target's installer
+# (target/ in one file, for curl); both are stored as is.
 #   ./upload-fs.sh           build and flash
 #   ./upload-fs.sh --build   build only, and print the image directory
 set -euo pipefail
@@ -18,6 +19,7 @@ build() {
   find "$OUT/fs" -path "$OUT/fs/vendor" -prune -o -type f \( -name '*.html' -o -name '*.css' -o -name '*.js' -o -name '*.svg' \) -print0 | xargs -0 gzip -9 -n
   (cd relay && npx --yes wrangler deploy --dry-run --minify --outdir "$OUT/relay" >/dev/null)
   cp "$OUT/relay/index.js" "$OUT/fs/relay.js"
+  target/make-installer.sh >"$OUT/fs/target.sh"
   git rev-parse --short HEAD 2>/dev/null | tr -d '\n' >"$OUT/fs/version" || true
   date +-%s >>"$OUT/fs/version"
   du -ab "$OUT/fs" | sort -n | tail -n 20

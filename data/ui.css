@@ -141,3 +141,9 @@ body.page { min-height: 100dvh; background: var(--bg); }
 .inrow { padding: 0 14px 12px; display: flex; flex-direction: column; gap: 6px; }
 .inrow[hidden] { display: none; }
 .suffix { white-space: nowrap; }
+.steps .row .btn { display: inline-flex; flex: none; height: 28px; text-decoration: none; color: var(--text); }
+.btn .ico { flex: none; }
+.btn:not(.icon) > .ico { width: 14px; height: 14px; }
+.todo .row { cursor: default; }
+.todo .row > .ico { color: var(--muted); }
+.todo .row .btn { text-decoration: none; color: var(--text); }

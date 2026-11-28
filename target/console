@@ -2,12 +2,20 @@
 """Bridges the tiny-kvm board's serial port to the pty /dev/tiny-kvm-tty.
 
 The port is opened and configured once: any open, reconfigure or close pulses
-DTR/RTS, which drive the ESP32's EN and GPIO0 and reset it. The browser sends
-its size in-band as ESC _ tkvm;resize;ROWS;COLS ESC \\, applied to the pty.
+DTR/RTS, which drive the ESP32's EN and GPIO0 and reset it.
+
+Messages ride in-band as ESC _ tkvm;NAME;ARGS ESC \\. From the board:
+  resize;ROWS;COLS   the browser's terminal size, applied to the pty
+  ping               answer with hi now (the Connect button)
+  sysrq;reboot|off   sync, remount read-only, then reboot or power off
+To the board, every few seconds: hi;HOSTNAME;CARDS, so it knows the target is
+up and which network cards Wake-on-LAN can use.
 """
 import errno
 import fcntl
+import glob
 import os
+import socket
 import re
 import select
 import struct
@@ -16,44 +24,64 @@ import termios
 import time
 import tty
 
-PORT = "/dev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0"
+PORTS = ["/dev/serial/by-id/usb-Silicon_Labs_CP210*", "/dev/serial/by-id/usb-1a86_*"]
 LINK = "/dev/tiny-kvm-tty"
 MARKER = b"\x1b_tkvm;"
-RESIZE = re.compile(rb"\x1b_tkvm;resize;(\d{1,4});(\d{1,4})\x1b\\")
-HOLD_SECONDS = 0.05  # max wait for the rest of a split resize message
+MESSAGE = re.compile(rb"\x1b_tkvm;([a-z]{1,16})((?:;[0-9a-z]{0,16}){0,4})\x1b\\")
+HOLD_SECONDS = 0.05  # max wait for the rest of a split message
+HELLO_SECONDS = 5
+SYSRQ = {b"reboot": b"sub", b"off": b"suo"}  # sync, unmount (read-only), then b or o
 
 
 class Bridge:
     def __init__(self):
-        self.serial = open_serial(PORT)
+        self.serial = open_serial(find_port())
         self.master, slave = os.openpty()
         os.set_blocking(self.master, False)
         link(os.ttyname(slave), LINK)
         os.close(slave)
         self.held = b""
+        self.next_hello = 0
         self.set_size(24, 80)
 
     def run(self):
         while True:
-            timeout = HOLD_SECONDS if self.held else None
+            now = time.monotonic()
+            if now >= self.next_hello:
+                self.hello()
+            timeout = min(HOLD_SECONDS if self.held else HELLO_SECONDS, max(self.next_hello - now, 0))
             ready, _, _ = select.select([self.serial, self.master], [], [], timeout)
-            if not ready:
+            if not ready and self.held:
                 self.flush_held()  # e.g. a lone Esc key
             if self.serial in ready:
                 self.from_board(read_serial(self.serial))
             if self.master in ready:
-                write_all(self.serial, self.read_pty())
+                # Output that looks like our messages must not reach the board as one.
+                write_all(self.serial, self.read_pty().replace(MARKER, b"\x1b_tkvx;"))
+
+    def hello(self):
+        name = re.sub(r"[^0-9a-z-]", "", socket.gethostname().split(".")[0].lower())[:16] or "target"
+        write_all(self.serial, b"\x1b_tkvm;hi;" + name.encode() + b";" + cards() + b"\x1b\\")
+        self.next_hello = time.monotonic() + HELLO_SECONDS
 
     def from_board(self, data):
         buf = self.held + data
         self.held = b""
-        while match := RESIZE.search(buf):
-            self.set_size(int(match[1]), int(match[2]))
+        while match := MESSAGE.search(buf):
+            self.handle(match[1], match[2].split(b";")[1:])
             buf = buf[:match.start()] + buf[match.end():]
         keep = held_tail(buf)
         if keep:
             buf, self.held = buf[:-keep], buf[-keep:]
         self.write_pty(buf)
+
+    def handle(self, name, args):
+        if name == b"resize" and len(args) == 2 and all(a.isdigit() for a in args):
+            self.set_size(int(args[0]), int(args[1]))
+        elif name == b"ping":
+            self.hello()
+        elif name == b"sysrq" and args and args[0] in SYSRQ:
+            sysrq(SYSRQ[args[0]])
 
     def flush_held(self):
         self.write_pty(self.held)
@@ -81,6 +109,38 @@ class Bridge:
             os.write(self.master, data)
         except (BlockingIOError, OSError):
             pass  # nothing attached to the pty yet
+
+
+# Physical network cards, as wired-MAC or wifi-MAC joined by commas (MAC without colons).
+def cards():
+    out = []
+    for path in sorted(glob.glob("/sys/class/net/*")):
+        if not os.path.exists(path + "/device"):
+            continue  # virtual: bridges, tunnels, docker
+        kind = b"wifi" if os.path.exists(path + "/wireless") else b"wired"
+        try:
+            with open(path + "/address", "rb") as f:
+                mac = f.read().strip().replace(b":", b"").lower()
+        except OSError:
+            continue
+        if re.fullmatch(rb"[0-9a-f]{12}", mac):
+            out.append(kind + b"-" + mac)
+    return b",".join(out[:4])
+
+
+def sysrq(keys):
+    for key in keys:
+        with open("/proc/sysrq-trigger", "wb") as f:
+            f.write(bytes([key]))
+        time.sleep(1)
+
+
+def find_port():
+    for pattern in PORTS:
+        found = sorted(glob.glob(pattern))
+        if found:
+            return found[0]
+    raise OSError(errno.ENODEV, "no tiny-kvm board found")
 
 
 def held_tail(buf):

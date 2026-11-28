@@ -3,6 +3,9 @@
 const root = document.getElementById("root");
 const POLL = { deploy: 1500, passkey: 2000 };
 const ROWS = ["Check the token", "Upload the relay", "Turn on the address", "Connect tiny-kvm"];
+// Cloudflare's token form, filled in: the name and the one permission the deploy needs.
+const TOKENS = "https://dash.cloudflare.com/profile/api-tokens";
+const NEW_TOKEN = `${TOKENS}?permissionGroupKeys=${encodeURIComponent(JSON.stringify([{ key: "workers_scripts", type: "edit" }]))}&accountId=*&zoneId=all&name=tiny-kvm`;
 
 const pageHead = (title, sub = "") => `<div class="page-head">${LOGO}<h1>${title}</h1>${sub ? `<p class="muted">${sub}</p>` : ""}</div>`;
 const backHead = (title, sub = "") =>
@@ -118,14 +121,14 @@ class SetupPage {
   cloudflare() {
     root.innerHTML = `${backHead("Connect Cloudflare")}
       <div class="panel steps">
-        <div class="item"><div class="row"><span class="num">1</span><span class="name">Open API tokens on Cloudflare</span><a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener" aria-label="Open Cloudflare">${I.ext}</a></div></div>
-        <div class="item"><div class="row"><span class="num">2</span><span class="name">Use the template <b>Edit Cloudflare Workers</b></span></div></div>
-        <div class="item"><div class="row"><span class="num">3</span><span class="name">Create the token and paste it here</span></div></div>
+        <div class="item"><div class="row"><span class="num">1</span><span class="name">Open Cloudflare</span><a class="btn" href="${NEW_TOKEN}" target="_blank" rel="noopener">Open${I.ext}</a></div></div>
+        <div class="item"><div class="row"><span class="num">2</span><span class="name">Click Continue, then Create Token</span></div></div>
+        <div class="item"><div class="row"><span class="num">3</span><span class="name">Paste the token below</span></div></div>
       </div>
       <div class="stack">
         <label class="input"><input id="token" type="password" placeholder="API token" aria-label="API token" autocomplete="off" spellcheck="false"><button class="btn icon ghost eye" type="button" aria-label="Show token">${I.eye}</button></label>
         <p class="errtxt" hidden></p><button class="btn primary" id="go">Continue</button>
-        <p class="hint">${I.lock}Used once to set up the relay. tiny-kvm doesn't keep it.</p>
+        <p class="hint">${I.lock}Used once. Delete it after setup.</p>
       </div>`;
     const input = document.getElementById("token");
     root.querySelector(".eye").onclick = () => ((input.type = input.type === "password" ? "text" : "password"), input.focus());
@@ -239,7 +242,8 @@ class SetupPage {
       : kvRow("Address", esc(st.host), st.host) + kvRow("IP", esc(st.ip), st.ip);
     root.innerHTML = `<div class="page-head"><span class="badge ok">${I.check}</span><h1>Setup complete</h1><p class="muted">Connected to ${esc(st.ssid)}</p></div>
       <div class="panel kv">${rows}</div>
-      ${anywhere ? '<p class="hint">Lost every passkey? Hold BOOT on the board for 10 s to set it up again.</p>' : ""}`;
+      ${anywhere ? `<div class="panel todo"><div class="item"><div class="row">${I.key}<span class="name">Delete the API token</span><a class="btn" href="${TOKENS}" target="_blank" rel="noopener">Open${I.ext}</a></div></div></div>
+      <p class="hint">Lost every passkey? Hold BOOT for 10 s to set up again.</p>` : ""}`;
   }
 }
 

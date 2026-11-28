@@ -100,9 +100,10 @@ class Console {
   }
 }
 
-// Two chips: the network one (facts, change network, clear) and the account one (sign-in setting,
-// sign out), plus latency pings over the WebSocket. menu is the chip that is open; view is null
-// (closed), "details" (its menu, redrawn on each ping) or "sub" (a page from account.js).
+// Three chips: the network one (facts, change network, clear screen), the target one (target.js)
+// and the account one (sign-in setting, sign out), plus latency pings over the WebSocket. menu is
+// the chip that is open; view is null (closed), "details" (its menu, redrawn on each ping) or
+// "sub" (a page from account.js or target.js). sure is the action that asks for a second tap.
 class Status {
   constructor(con) {
     this.con = con;
@@ -115,6 +116,8 @@ class Status {
     this.passkeys = null;
     $("chip").onclick = () => this.toggle("net");
     $("acct").onclick = () => this.toggle("account");
+    $("tgt").onclick = () => this.toggle("target");
+    this.card = new TargetCard(this);
     $("pop").addEventListener("click", (e) => this.click(e));
     document.addEventListener("pointerdown", (e) => this.view && !$("anchor").contains(e.target) && this.close());
     document.addEventListener("keydown", (e) => e.key === "Escape" && this.view && this.close());
@@ -149,7 +152,17 @@ class Status {
     }
     if (!this.info) Account.init(info.mode);
     this.info = info;
+    if (info.act) this.acted(info);
     this.render();
+  }
+
+  // The board's answer to a target action.
+  acted(info) {
+    const done = { r: "Restarting", o: "Powering off", w: "Wake sent" }[info.act];
+    if (!done) return;
+    if (!info.ok) return toast(info.act === "w" ? "Could not send the wake packet" : `${Target.name(info)} isn't connected`, true);
+    toast(done);
+    if (this.menu === "target" && this.view === "details") this.close();
   }
 
   latency() {
@@ -166,10 +179,13 @@ class Status {
     document.body.classList.toggle("off", !this.up);
     $("chip").classList.toggle("on", !!this.view && this.menu === "net");
     $("acct").classList.toggle("on", !!this.view && this.menu === "account");
+    $("tgt").classList.toggle("on", !!this.view && this.menu === "target");
     $("acct").hidden = !this.info;
+    $("tgt").hidden = !this.info || Target.of(this.info).seen < 0;
     $("pop").classList.toggle("small", this.menu === "account" && this.view === "details");
     $("chip").innerHTML = this.chip();
-    if (this.view === "details") $("pop").innerHTML = this.menu === "net" ? this.details() : this.account();
+    if (this.view === "details") $("pop").innerHTML = { net: () => this.details(), account: () => this.account(), target: () => Target.menu(this) }[this.menu]();
+    this.card.render();
   }
 
   chip() {
@@ -195,9 +211,9 @@ class Status {
     const signIn = Account.anywhere
       ? `<div class="item"><div class="row" data-act="passkeys" tabindex="0" role="button">${I.finger}<span class="name">Passkeys</span>${keys}</div></div>`
       : menuRow("password", I.lock, "Change password", I.chev);
-    const everywhere = !this.sure
+    const everywhere = this.sure !== "everywhere"
       ? menuRow("everywhere", I.out, "Sign out everywhere")
-      : `<div class="item"><div class="row danger" data-act="everywhere" tabindex="0" role="button">${this.sure === "busy" ? '<span class="spin"></span>' : I.out}<span class="name">${this.sure === "busy" ? "Signing out" : "Tap again to sign out every browser"}</span></div></div>`;
+      : `<div class="item"><div class="row danger" data-act="everywhere" tabindex="0" role="button">${this.leaving ? '<span class="spin"></span>' : I.out}<span class="name">${this.leaving ? "Signing out" : "Tap again to sign out every browser"}</span></div></div>`;
     return `<div class="menu">${signIn}</div><div class="group menu">${menuRow("logout", I.out, "Sign out")}${everywhere}</div>`;
   }
 
@@ -219,13 +235,13 @@ class Status {
   showDetails() {
     this.view = "details";
     this.active = null;
-    this.sure = false;
+    this.sure = null;
     $("pop").hidden = false;
     this.render();
   }
 
   close() {
-    if (this.sure === "busy") return;
+    if (this.leaving) return;
     this.view = this.active = null;
     $("pop").hidden = true;
     this.render();
@@ -240,16 +256,27 @@ class Status {
     if (act === "clear") return this.close(), this.con.clear();
     if (act === "logout") return Account.post("logout").finally(() => location.replace("/"));
     if (act === "everywhere") return this.everywhere();
-    const View = { change: ChangeView, passkeys: PasskeysView, password: PasswordView }[act];
+    if (act === "restart" || act === "off") return this.confirm(act, () => this.con.control(act === "restart" ? "r" : "o"));
+    if (act === "wake") return this.con.control("w");
+    const View = { change: ChangeView, passkeys: PasskeysView, password: PasswordView, wol: WolView }[act];
     if (View) new View(this).open();
   }
 
+  // The first tap asks, the second acts.
+  confirm(act, fn) {
+    if (this.sure !== act) return (this.sure = act), this.render();
+    this.sure = null;
+    fn();
+  }
+
   everywhere() {
-    if (this.sure === "busy") return;
-    if (!this.sure) return (this.sure = true), this.render();
-    this.sure = "busy";
-    this.render();
-    Account.post("logout-all").finally(() => location.replace("/"));
+    if (this.leaving) return;
+    this.confirm("everywhere", () => {
+      this.leaving = true;
+      this.sure = "everywhere";
+      this.render();
+      Account.post("logout-all").finally(() => location.replace("/"));
+    });
   }
 }
 
@@ -263,9 +290,10 @@ function uptime(s) {
   return m ? `${m}m` : `${s}s`;
 }
 
-function toast(text) {
+function toast(text, error = false) {
   const el = $("toast");
-  el.innerHTML = `${I.check}${esc(text)}`;
+  el.innerHTML = `${error ? I.x : I.check}${esc(text)}`;
+  el.classList.toggle("bad", error);
   el.hidden = false;
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => (el.hidden = true), 1400);

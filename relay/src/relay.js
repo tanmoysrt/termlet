@@ -27,6 +27,8 @@ export class Relay extends DurableObject {
     const url = new URL(req.url);
     if (url.pathname === "/_board") return this.acceptBoard();
     if (url.pathname.startsWith("/_auth/")) return this.auth.handle(req, url);
+    // The target's installer holds no secrets: it is fetched with curl, without a session.
+    if (url.pathname === "/target.sh" && req.method === "GET") return this.board() ? this.proxy(req, url) : offline(url);
     const session = await this.auth.session(req);
     if (!session) return this.signedOut(req, url);
     if (!this.board()) return offline(url);

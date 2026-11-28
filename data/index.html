@@ -11,7 +11,7 @@
 body { height: 100dvh; display: flex; flex-direction: column; background: var(--term); overflow: hidden; }
 .screen { position: relative; flex: 1; min-height: 0; padding: 14px 0 0 18px; }
 #term { height: 100%; transition: opacity .2s; }
-body.off #term { opacity: .3; }
+body.off #term, body.lost #term { opacity: .3; }
 .xterm-viewport { background: var(--term) !important; }
 
 .anchor { position: absolute; top: 12px; right: 14px; z-index: 10; display: flex; gap: 6px; align-items: flex-start; }
@@ -25,6 +25,35 @@ body.off #term { opacity: .3; }
 .pop.small { width: 300px; }
 .row .end .lane .ico { color: var(--faint); }
 .menu .row.danger, .menu .row.danger > .ico { color: var(--bad); }
+.menu .row.dim, .menu .row.dim > .ico { color: var(--faint); cursor: default; }
+.pop-head .state { display: flex; align-items: center; gap: 6px; }
+.ok-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex: none; }
+.btn.danger { color: var(--bad); }
+
+/* The target card over the terminal, and the Wake-on-LAN page */
+.over { position: absolute; inset: 0; display: grid; place-items: center; padding: 16px; z-index: 5; }
+.card { width: 100%; max-width: 440px; background: var(--raise); color: var(--text); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow); padding: 18px; display: flex; flex-direction: column; gap: 12px; }
+.card h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.card p { font-size: 13px; }
+.card .btns { display: flex; gap: 8px; }
+.card .btns .btn { flex: 1; }
+.cmd { display: flex; align-items: flex-start; gap: 8px; padding: 10px 6px 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--field); font: 12.5px/1.55 var(--mono); white-space: pre-wrap; word-break: break-all; }
+.cmd code { flex: 1; min-width: 0; font: inherit; }
+.cmd .btn.icon { margin-top: -3px; }
+.pop .scroll { max-height: min(56vh, 420px); overflow-y: auto; border-top: 1px solid var(--border); }
+.pop .label { padding: 10px 14px 4px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--border); }
+.pop .scroll > .label:first-child { border-top: 0; }
+.pick .row { height: auto; min-height: 48px; padding: 8px 14px; }
+.pick .txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.pick .txt b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick .txt span { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick .txt .m, .input input.mono { font-family: var(--mono); }
+.pick .row > .ico { color: var(--muted); }
+.pick .inrow { padding: 0 14px 12px 42px; }
+.pick .inrow .input { flex: none; }
+.pop .foot { padding: 12px 14px 14px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
+.pop .foot .btn { width: 100%; flex: none; }
+.pop .note + .foot { border-top: 0; }
 @keyframes pop { from { opacity: 0; transform: translateY(-4px); } }
 .pop-head { display: flex; align-items: center; gap: 10px; height: 52px; padding: 0 14px; font-weight: 600; }
 .pop-head .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -46,6 +75,7 @@ body.off #term { opacity: .3; }
 
 .toast { position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border-radius: 999px; background: var(--t-chip); color: var(--t-text); font-size: 12px; font-weight: 500; animation: toast .14s ease-out; z-index: 5; }
 .toast .ico { color: #22c55e; width: 14px; height: 14px; }
+.toast.bad .ico { color: #f87171; }
 @keyframes toast { from { opacity: 0; transform: translate(-50%, 4px); } }
 
 .keys { display: none; gap: 6px; padding: 10px 12px; border-top: 1px solid #1f1f23; overflow-x: auto; flex: none; }
@@ -58,15 +88,18 @@ body.off #term { opacity: .3; }
   .chip .lbl { display: none; }
   .chip { width: 28px; padding: 0; justify-content: center; }
   .pop, .pop.small { position: fixed; left: 10px; right: 10px; top: auto; bottom: 72px; width: auto; }
+  .over { place-items: end center; padding: 10px; }
 }
 </style>
 </head>
 <body class="off">
 <main class="screen">
   <div id="term"></div>
+  <div class="over" id="over" hidden></div>
   <div class="toast" id="toast" hidden></div>
   <div class="anchor" id="anchor">
     <button class="chip" id="chip" aria-haspopup="dialog" aria-label="Network"></button>
+    <button class="chip round" id="tgt" aria-haspopup="dialog" aria-label="Target" hidden><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3.5" width="10" height="7" rx="1"/><path d="M1.5 12.5h13"/></svg></button>
     <button class="chip round" id="acct" aria-haspopup="dialog" aria-label="Account" hidden><svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="5.8" r="2.6"/><path d="M3 13.5c.6-2.6 2.6-4 5-4s4.4 1.4 5 4"/></svg></button>
     <div class="pop" id="pop" role="dialog" hidden></div>
   </div>
@@ -87,5 +120,6 @@ body.off #term { opacity: .3; }
 <script src="net.js"></script>
 <script src="console.js"></script>
 <script src="account.js"></script>
+<script src="target.js"></script>
 </body>
 </html>

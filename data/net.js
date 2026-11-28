@@ -19,6 +19,13 @@ const I = {
   ext: svg('<path d="M9.5 2.5h4v4M13.5 2.5L7.5 8.5M11.5 9.5v3a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1h3"/>'),
   x: svg('<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>'),
   phone: svg('<rect x="4.5" y="1.8" width="7" height="12.4" rx="1.5"/><path d="M7.3 12h1.4"/>'),
+  key: svg('<circle cx="5.5" cy="10.5" r="3"/><path d="M7.6 8.4L13 3M11 5l1.5 1.5M9.5 6.5L11 8"/>'),
+  power: svg('<path d="M8 2.5v5"/><path d="M4.6 4.6a5 5 0 1 0 6.8 0"/>'),
+  restart: svg('<path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9"/><path d="M2.5 2.5V6H6"/>'),
+  wake: svg('<circle cx="8" cy="8" r="2.6"/><path d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M3.6 12.4l1-1M11.4 4.6l1-1"/>'),
+  term: svg('<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M4.8 6.5L6.8 8l-2 1.5M8.3 10h3"/>'),
+  wired: svg('<path d="M5 2.5v3M11 2.5v3M3.5 5.5h9v4a2 2 0 0 1-2 2h-5a2 2 0 0 1-2-2zM8 11.5v2"/>'),
+  device: svg('<rect x="2.5" y="4" width="11" height="8" rx="1.5"/><path d="M5 9.5h.01"/>'),
   laptop: svg('<rect x="3" y="3.5" width="10" height="7" rx="1"/><path d="M1.5 12.5h13"/>'),
 };
 
