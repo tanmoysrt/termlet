@@ -68,7 +68,8 @@ class Cloudflare {
     Reply reply;
     NetworkClientSecure tls;
     tls.setCACertBundle(CA_BUNDLE_START, CA_BUNDLE_END - CA_BUNDLE_START);
-    tls.setTimeout(20);
+    tls.setTimeout(20000);       // milliseconds: connect and each read
+    tls.setHandshakeTimeout(30);  // seconds
     if (!tls.connect(HOST, 443)) return reply;
     tls.printf("%s /client/v4%s HTTP/1.0\r\nHost: %s\r\nAuthorization: Bearer %s\r\nUser-Agent: tiny-kvm\r\n", method, path.c_str(), HOST, token_.c_str());
     if (body) tls.printf("Content-Type: %s\r\nContent-Length: %u\r\n", type.c_str(), (unsigned)len);
