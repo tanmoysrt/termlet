@@ -35,12 +35,13 @@ class WifiLink {
     startMdns();
   }
 
-  void loop() {
+  // showStatus: false while something else uses the LED.
+  void loop(bool showStatus = true) {
     startPendingJoin();
     trackJoin();
     keepConnected();
     stopHotspotWhenDue();
-    blink();
+    if (showStatus) blink();
   }
 
   bool hotspotUp() const { return apUp_; }

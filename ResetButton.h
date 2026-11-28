@@ -9,19 +9,36 @@ class ResetButton {
 
   void begin() { pinMode(pin_, INPUT_PULLUP); }
 
-  // Returns true once, when the button has been held long enough.
+  // Returns true once, when the button has been held long enough, after three slow blinks.
   bool held() {
     if (digitalRead(pin_) == HIGH) {
       since_ = 0;
       return false;
     }
     if (!since_) since_ = millis() | 1;
+    if (!holding()) return false;
     digitalWrite(led_, (millis() / 60) % 2);  // flicker while held
-    return millis() - since_ >= HOLD_MS;
+    if (millis() - since_ < HOLD_MS) return false;
+    confirm();
+    return true;
   }
+
+  // Held past a tap: the LED is ours, not the Wi-Fi status.
+  bool holding() const { return since_ && millis() - since_ >= SHOW_MS; }
 
  private:
   static constexpr unsigned long HOLD_MS = 10000;
+  static constexpr unsigned long SHOW_MS = 300;
   int pin_, led_;
   unsigned long since_ = 0;
+
+  // The board restarts right after, so blocking here is fine.
+  void confirm() {
+    for (int i = 0; i < 3; i++) {
+      digitalWrite(led_, HIGH);
+      delay(400);
+      digitalWrite(led_, LOW);
+      delay(250);
+    }
+  }
 };

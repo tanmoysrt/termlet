@@ -71,7 +71,7 @@ void startTunnel() {
 }
 
 void loop() {
-  net.loop();
+  net.loop(!button.holding());
   web.loop();
   bridge.loop();
   if (!settings.done) setupApi.loop();
