@@ -297,9 +297,10 @@ async function initFlasher(root) {
     try {
       // Connect and detect the chip BEFORE downloading any firmware binary.
       transport = new Transport(port, false)
+      const targetBaud = chip === 'esp8266' ? 230400 : 460800
       const loader = new ESPLoader({
         transport,
-        baudrate: 460800,
+        baudrate: targetBaud,
         romBaudrate: 115200,
         debugLogging: true,
         resetConstructors: {
@@ -320,6 +321,11 @@ async function initFlasher(root) {
           write: () => {},
         },
       })
+      // Never resend compressed blocks on timeout: the stub does not deduplicate seq numbers
+      // and feeding the same deflate block twice corrupts the zlib stream (status 199 / 0xC7).
+      loader.WRITE_BLOCK_ATTEMPTS = 1
+      loader.DEFAULT_TIMEOUT = 10000
+      loader.ERASE_WRITE_TIMEOUT_PER_MB = 60000
 
       let detectedDesc
       try {
@@ -377,7 +383,7 @@ async function initFlasher(root) {
 
       await loader.writeFlash({
         fileArray,
-        flashSize: 'keep',
+        flashSize: 'detect',
         flashMode: 'keep',
         flashFreq: 'keep',
         eraseAll: erase,
