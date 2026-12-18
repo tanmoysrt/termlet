@@ -110,7 +110,7 @@ Byte 0        Byte 1..2 (big-endian)    Byte 3..N (<= 1024 B)
 
 - **Stream IDs**: `0` = control JSON, `1..1023` = browser terminals, `1024..65535` = HTTP/1.1 streams.
 - **Frame types**: `1=HTTP_OPEN`, `2=DATA`, `3=CLOSE`, `4=TERM_OPEN`, `5=TERM_BIN`, `6=TERM_TEXT`, `7=CONTROL`.
-- **Early HTTP close**: ESP32 `WebServer` keeps TCP connections open for up to 5 s after answering. Both `Tunnel` and `HttpResponseReader` parse `Content-Length` and close the stream as soon as the final body byte arrives.
+- **Streaming HTTP responses**: `Tunnel` dispatches HTTP requests in-process via `WebUi::prepareTunnelHttp()`, packing the response headers and initial LittleFS chunk into the first frame and streaming remaining bytes in 4 KB bursts.
 
 ### 3. Browser Terminal WebSocket Protocol
 
@@ -122,6 +122,6 @@ Byte 0        Byte 1..2 (big-endian)    Byte 3..N (<= 1024 B)
 ## Security Model
 
 - **Setup mode**: The first browser requesting `GET /api/setup` receives an `HttpOnly; SameSite=Strict` claim cookie (`termlet_setup`). Other browsers see `"busy"` until 5 idle minutes elapse. The Cloudflare API token is held in RAM only and cleared as soon as deployment finishes or is cancelled.
-- **Home mode**: Passwords are stored as PBKDF2-HMAC-SHA256 (10,000 iterations, 16-byte random salt) in NVS. Five failed attempts trigger exponential lockout (30 s doubling up to 1 hour). Sessions live in an 8-slot RAM ring buffer; rebooting invalidates all sessions.
-- **Anywhere mode**: The ESP32 binds its HTTP server to `127.0.0.1` only. All internet traffic terminates at the Cloudflare Worker, which enforces WebAuthn passkeys (ES256/RS256 with required user verification) and `__Host-termlet` cookies (SHA-256 hashed in Durable Object storage). Only `/_board` (constant-time Bearer token check), `/_auth/*` (Origin-checked and IP rate-limited), and `/target.sh` bypass browser session checks.
-- **Recovery**: Holding `BOOT` (GPIO 0) for 10 s clears mode, relay, and password keys from NVS while preserving Wi-Fi credentials, then restarts into setup.
+- **Home mode**: Passwords are stored as PBKDF2-HMAC-SHA256 (10,000 iterations, 16-byte random salt) in persistent storage (EEPROM on ESP8266, NVS on ESP32). Five failed attempts trigger exponential lockout (30 s doubling up to 1 hour). Sessions live in an 8-slot RAM ring buffer; rebooting invalidates all sessions.
+- **Anywhere mode**: The board skips binding a local HTTP server and dispatches tunneled requests in-process. All internet traffic terminates at the Cloudflare Worker, which enforces WebAuthn passkeys (ES256/RS256 with required user verification) and `__Host-termlet` cookies (SHA-256 hashed in Durable Object storage). Only `/_board` (constant-time Bearer token check), `/_auth/*` (Origin-checked and IP rate-limited), and `/target.sh` bypass browser session checks.
+- **Recovery**: Holding `FLASH` / `BOOT` (GPIO 0) for 10 s clears mode, relay, and password fields from storage while preserving Wi-Fi credentials, then restarts into setup.
