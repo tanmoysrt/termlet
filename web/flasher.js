@@ -1,5 +1,5 @@
 // Real Web Serial firmware flasher for ESP8266 and ESP32 using esptool-js.
-import { ESPLoader, Transport } from 'https://esm.sh/esptool-js@0.5.7'
+import { ESPLoader, Transport } from 'https://esm.sh/esptool-js@0.7.1'
 
 const SITE_URL = 'termlet.tanmoysarkar.me/#flash'
 const SETUP_GUIDE_URL = 'https://github.com/tanmoysrt/termlet/blob/main/docs/setup.md'
@@ -12,7 +12,7 @@ const DEFAULT_MANIFEST = {
       name: 'ESP8266',
       price: '$3',
       board: 'Wemos D1 mini, NodeMCU',
-      size: '707 KB',
+      size: '715 KB',
       baudrate: 460800,
       bin: 'termlet-esp8266.bin',
       mergedPath: 'firmware/termlet-esp8266.bin',
@@ -25,8 +25,8 @@ const DEFAULT_MANIFEST = {
       name: 'ESP32',
       price: '$5',
       board: 'ESP32 DevKit V1',
-      size: '1.50 MB',
-      baudrate: 921600,
+      size: '1.45 MB',
+      baudrate: 460800,
       bin: 'termlet-esp32.bin',
       mergedPath: 'firmware/termlet-esp32.bin',
       parts: [
@@ -64,33 +64,21 @@ async function fetchBinaryPart(part) {
   if (!response.ok) {
     throw new Error(`Could not download ${part.path} (${response.status})`)
   }
-  let bytes
   if (part.gzip) {
     if (typeof DecompressionStream !== 'function') {
       throw new Error('This browser cannot decompress firmware images')
     }
     const stream = response.body.pipeThrough(new DecompressionStream('gzip'))
-    bytes = new Uint8Array(await new Response(stream).arrayBuffer())
-  } else {
-    bytes = new Uint8Array(await response.arrayBuffer())
+    return new Uint8Array(await new Response(stream).arrayBuffer())
   }
-  return bytesToBinaryString(bytes)
+  return new Uint8Array(await response.arrayBuffer())
 }
 
-function bytesToBinaryString(bytes) {
-  const chunks = []
-  const stride = 0x8000
-  for (let offset = 0; offset < bytes.length; offset += stride) {
-    chunks.push(String.fromCharCode.apply(null, bytes.subarray(offset, offset + stride)))
-  }
-  return chunks.join('')
-}
-
-function chipMatches(selectedKey, detectedName) {
-  const normalized = String(detectedName || '').toUpperCase()
-  if (selectedKey === 'esp8266') return normalized.includes('ESP8266')
-  if (selectedKey === 'esp32') return normalized === 'ESP32' || normalized.startsWith('ESP32-')
-  return true
+function resolveDetectedChip(chipName, description) {
+  const family = String(chipName || description || '').trim().toUpperCase()
+  if (family === 'ESP8266' || family.startsWith('ESP8266')) return 'esp8266'
+  if (family === 'ESP32') return 'esp32'
+  return null
 }
 
 function chipPicker(chips, selected) {
@@ -122,13 +110,13 @@ const VIEWS = {
         <div class="fl-alt"><span></span><a class="link" href="${escapeHtml(c.mergedPath)}" download="${escapeHtml(c.bin)}">Download ${escapeHtml(c.bin)}</a></div>
       </details>`
   },
-  flashing: (manifest, chip, { pct = 0, log = '' }) => {
+  flashing: (manifest, chip, { pct = 0, log = '', statusLabel = 'Connecting to board' }) => {
     const c = manifest.chips[chip]
     return `
-      <div class="fl-status"><span data-focus tabindex="-1"><i class="spin"></i>Writing termlet to your board</span><span class="num" data-pct>${pct} %</span></div>
+      <div class="fl-status"><span data-focus tabindex="-1"><i class="spin"></i><span data-status>${escapeHtml(statusLabel)}</span></span><span class="num" data-pct>${pct} %</span></div>
       <div class="bar"><i data-bar style="width:${pct}%"></i></div>
       <div class="fl-log" data-log>${escapeHtml(log)}</div>
-      <div class="fl-alt"><span>Keep the USB cable connected</span><span class="num">${escapeHtml(c.size)}</span></div>`
+      <div class="fl-alt"><span>Keep the USB cable connected</span><span class="num" data-size>${escapeHtml(c.size)}</span></div>`
   },
   done: () => `
     <div class="fl-note">${ICONS.ok}<div><b data-focus tabindex="-1">termlet is on your board</b><span>Now set it up from your phone.</span></div></div>
@@ -142,7 +130,7 @@ const VIEWS = {
     const c = manifest.chips[chip]
     const head = log ? `${escapeHtml(log)}\n` : ''
     return `
-      <div class="fl-note">${ICONS.err}<div><b data-focus tabindex="-1">Could not flash the board</b><span>Check the USB data cable. Close other serial tools. Then try again.</span></div></div>
+      <div class="fl-note">${ICONS.err}<div><b data-focus tabindex="-1">Could not flash the board</b><span>Check the USB data cable, close other serial tools, or hold BOOT/FLASH while clicking Try again.</span></div></div>
       <div class="fl-log">${head}<span class="bad">${escapeHtml(errorDetail || 'Failed to connect: no serial data received')}</span></div>
       <div style="height:16px"></div>
       <button class="btn primary" type="button" data-go>Try again</button>
@@ -187,6 +175,11 @@ async function initFlasher(root) {
     if (logEl) logEl.textContent = logLines.slice(-6).join('\n')
   }
 
+  const setStatus = (label) => {
+    const el = root.querySelector('[data-status]')
+    if (el) el.textContent = label
+  }
+
   const setProgress = (pct) => {
     const clamped = Math.max(0, Math.min(100, Math.round(pct)))
     const pctEl = root.querySelector('[data-pct]')
@@ -197,7 +190,6 @@ async function initFlasher(root) {
 
   const flashBoard = async () => {
     if (busy) return
-    const target = manifest.chips[chip]
     let port
     try {
       port = await navigator.serial.requestPort()
@@ -210,27 +202,18 @@ async function initFlasher(root) {
     }
 
     busy = true
-    logLines = [`Downloading ${target.name} firmware`]
+    logLines = ['Connecting to board over USB serial']
     state = 'flashing'
-    draw({ pct: 0 })
+    draw({ pct: 0, statusLabel: 'Connecting to board' })
     focusState()
 
     let transport
     try {
-      const fileArray = []
-      for (const part of target.parts) {
-        const data = await fetchBinaryPart(part)
-        fileArray.push({ address: part.address, data })
-      }
-      const weights = fileArray.map((item) => Math.max(1, item.data.length))
-      const totalWeight = weights.reduce((sum, w) => sum + w, 0)
-      const partProgress = new Array(fileArray.length).fill(0)
-
-      appendLog(`Connecting to ${target.name} over USB serial`)
-      transport = new Transport(port, true)
+      // Connect and detect the chip BEFORE downloading any firmware binary.
+      transport = new Transport(port, false)
       const loader = new ESPLoader({
         transport,
-        baudrate: target.baudrate,
+        baudrate: 460800,
         romBaudrate: 115200,
         terminal: {
           clean: () => {},
@@ -239,12 +222,39 @@ async function initFlasher(root) {
         },
       })
 
-      const detectedChip = await loader.main()
-      appendLog(`Connected to ${detectedChip}`)
-      if (!chipMatches(chip, detectedChip)) {
-        throw new Error(`Found ${detectedChip}, but ${target.name} is selected. Switch the board and try again.`)
+      const detectedDesc = await loader.main()
+      const chipFamily = loader.chip?.CHIP_NAME || detectedDesc
+      const detectedKey = resolveDetectedChip(chipFamily, detectedDesc)
+
+      if (!detectedKey) {
+        throw new Error(`Unsupported board (${chipFamily}). termlet supports ESP8266 and ESP32.`)
       }
 
+      if (detectedKey !== chip) {
+        chip = detectedKey
+        appendLog(`Detected ${chipFamily} — switched to ${manifest.chips[chip].name} firmware`)
+      } else {
+        appendLog(`Detected ${chipFamily}`)
+      }
+
+      const target = manifest.chips[chip]
+      const sizeEl = root.querySelector('[data-size]')
+      if (sizeEl) sizeEl.textContent = target.size
+
+      setStatus(`Downloading ${target.name} firmware`)
+      appendLog(`Downloading ${target.name} firmware (${target.size})`)
+
+      const fileArray = []
+      for (const part of target.parts) {
+        const data = await fetchBinaryPart(part)
+        fileArray.push({ address: part.address, data })
+      }
+
+      const weights = fileArray.map((item) => Math.max(1, item.data.length))
+      const totalWeight = weights.reduce((sum, w) => sum + w, 0)
+      const partProgress = new Array(fileArray.length).fill(0)
+
+      setStatus(`Writing termlet to your ${target.name}`)
       if (erase) {
         appendLog('Erasing flash and saved Wi-Fi')
       }
@@ -264,6 +274,7 @@ async function initFlasher(root) {
       })
 
       setProgress(100)
+      setStatus('Resetting board')
       appendLog('Resetting board')
       await loader.after('hard_reset')
       state = 'done'

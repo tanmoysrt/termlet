@@ -183,7 +183,7 @@ figure { margin: 0; }
 .cmp-end b { color: var(--ink); font-weight: 600; }
 
 /* Flash */
-.flash .panel { max-width: 440px; min-height: 346px; margin: 40px auto 0; }
+.flash .panel { max-width: 440px; margin: 40px auto 0; }
 .steps { display: flex; justify-content: center; gap: 32px; margin: 28px 0 0; padding: 0; list-style: none; counter-reset: step; }
 .steps li { counter-increment: step; display: flex; gap: 10px; align-items: center; font-size: 15px; color: var(--body); }
 .steps li::before { content: counter(step); width: 24px; height: 24px; border-radius: var(--r-sm); border: 1px solid #c9d4ee; background: #fff; color: var(--blue-ink); font: 500 12px/22px var(--mono); text-align: center; flex: none; }
