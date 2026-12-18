@@ -195,16 +195,21 @@ const VIEWS = {
       <li>Follow the setup page</li>
     </ol>
     <div class="fl-alt"><button type="button" data-reset>Flash another board</button><a class="link" href="${SETUP_GUIDE_URL}" target="_blank" rel="noopener">Setup guide</a></div>`,
-  error: (manifest, chip, { errorDetail = '', log = '' }) => {
+  error: (manifest, chip, { errorTitle = '', errorHint = '', errorDetail = '', log = '', restartRequired = false }) => {
     const c = manifest.chips[chip]
     const head = log ? `${escapeHtml(log)}\n` : ''
-    return `
-      <div class="fl-note">${ICONS.err}<div><b data-focus tabindex="-1">Could not flash the board</b><span>Check the USB data cable, close other serial tools, or hold BOOT/FLASH while clicking Try again.</span></div></div>
-      <div class="fl-log">${head}<span class="bad">${escapeHtml(errorDetail || 'Failed to connect: no serial data received')}</span></div>
-      <div style="height:16px"></div>
-      <button class="btn primary" type="button" data-go>Try again</button>
+    const title = errorTitle || 'Could not flash the board'
+    const hint = errorHint || 'Check the USB data cable, close other serial tools, or hold BOOT/FLASH while clicking Try again.'
+    const action = restartRequired
+      ? '<button class="btn primary" type="button" data-reset>Start over</button>'
+      : `<button class="btn primary" type="button" data-go>Try again</button>
       <div class="fl-alt"><button type="button" data-cli>Use esptool instead</button><a class="link" href="${escapeHtml(c.mergedPath)}" download="${escapeHtml(c.bin)}">Download .bin</a></div>
       <div class="fl-code" data-code hidden><code>${escapeHtml(esptoolCommand(c))}</code><button class="btn" type="button" data-copy="${escapeHtml(esptoolCommand(c))}">Copy</button></div>`
+    return `
+      <div class="fl-note">${ICONS.err}<div><b data-focus tabindex="-1">${escapeHtml(title)}</b><span>${escapeHtml(hint)}</span></div></div>
+      <div class="fl-log">${head}<span class="bad">${escapeHtml(errorDetail || 'Failed to connect: no serial data received')}</span></div>
+      <div style="height:16px"></div>
+      ${action}`
   },
 }
 
@@ -329,15 +334,24 @@ async function initFlasher(root) {
       const detectedKey = resolveDetectedChip(chipFamily, detectedDesc)
 
       if (!detectedKey) {
-        throw new Error(`Unsupported board (${chipFamily}). termlet supports ESP8266 and ESP32.`)
+        const err = new Error(`Detected ${chipFamily}. termlet supports ESP8266 and ESP32 only.`)
+        err.title = 'Unsupported board'
+        err.hint = 'Connect an ESP8266 or ESP32 board and start over.'
+        err.restartRequired = true
+        throw err
       }
 
       if (detectedKey !== chip) {
-        chip = detectedKey
-        appendLog(`Detected ${chipFamily}, using ${manifest.chips[chip].name} firmware`)
-      } else {
-        appendLog(`Detected ${chipFamily}`)
+        const expected = manifest.chips[chip].name
+        const actual = manifest.chips[detectedKey].name
+        const err = new Error(`Expected ${expected}, but detected ${chipFamily}.`)
+        err.title = 'Wrong board selected'
+        err.hint = `You chose ${expected}, but an ${actual} is connected. Start over and choose ${actual}.`
+        err.restartRequired = true
+        throw err
       }
+
+      appendLog(`Detected ${chipFamily}`)
 
       const target = manifest.chips[chip]
       const sizeEl = root.querySelector('[data-size]')
@@ -384,7 +398,12 @@ async function initFlasher(root) {
       focusState()
     } catch (err) {
       state = 'error'
-      draw({ errorDetail: err?.message || String(err) })
+      draw({
+        errorTitle: err?.title || '',
+        errorHint: err?.hint || '',
+        errorDetail: err?.message || String(err),
+        restartRequired: Boolean(err?.restartRequired),
+      })
       focusState()
     } finally {
       busy = false
