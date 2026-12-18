@@ -101,9 +101,47 @@ function resolveDetectedChip(chipName, description) {
   return null
 }
 
+function uprightBoardSVG(chip) {
+  const is8266 = chip === 'esp8266'
+  const chipTop = is8266 ? 'ESP-12F' : 'ESP32'
+  const chipSub = is8266 ? 'ESP8266' : 'WROOM-32'
+  const leftLbl = is8266 ? 'RST' : 'EN'
+  const rightLbl = is8266 ? 'FLASH' : 'BOOT'
+  const pins = Array.from({ length: 9 }, (_, i) => {
+    const y = 28 + i * 16
+    return `<circle class="b-pin" cx="133" cy="${y}" r="2.4"/><circle class="b-pin" cx="227" cy="${y}" r="2.4"/>`
+  }).join('')
+  return `
+    <svg viewBox="0 0 360 202" role="img" aria-label="${chipTop} board held upright with USB at the bottom, ${leftLbl} on the left, and ${rightLbl} on the right">
+      <rect class="b-pcb" x="124" y="14" width="112" height="162" rx="6"/>
+      ${pins}
+      <rect class="b-mod" x="144" y="22" width="72" height="84" rx="3"/>
+      <path class="b-ant" d="M152 38v-9h8v9h8v-9h8v9h8v-9h8v9h8"/>
+      <rect class="b-shield" x="148" y="44" width="64" height="58" rx="3"/>
+      <text class="b-lbl-m" x="180" y="71">${chipTop}</text>
+      <text class="b-lbl-s" x="180" y="85">${chipSub}</text>
+      <rect class="b-usb" x="164" y="156" width="32" height="24" rx="3"/>
+      <text class="b-lbl-s" x="180" y="194">USB</text>
+      <g>
+        <rect class="b-btn" x="142" y="137" width="18" height="22" rx="3"/>
+        <circle class="b-cap" cx="151" cy="148" r="4"/>
+        <path class="b-call-idle" d="M142 148 H106"/>
+        <text class="b-lbl-end" x="100" y="152">${leftLbl}</text>
+      </g>
+      <g>
+        <rect class="b-hot" x="200" y="137" width="18" height="22" rx="3"/>
+        <circle class="b-hot-cap" cx="209" cy="148" r="4"/>
+        <circle class="pulse-ring" cx="209" cy="148" r="10"/>
+        <path class="b-call" d="M218 148 H254"/>
+        <text class="b-lbl-hot" x="260" y="147">${rightLbl}</text>
+        <text class="b-lbl-start" x="260" y="161">Right of USB</text>
+      </g>
+    </svg>`
+}
+
 function chipPicker(chips, selected) {
   return `<div class="fl-chips" role="radiogroup" aria-label="Board">${Object.entries(chips).map(([key, c]) =>
-    `<button class="fl-chip" type="button" role="radio" aria-checked="${key === selected}" data-chip="${key}"><span><b>${escapeHtml(c.name)}</b><span class="num">${escapeHtml(c.price)} · ${escapeHtml(c.size)}</span></span><i></i></button>`).join('')}</div>`
+    `<button class="fl-chip" type="button" role="radio" aria-checked="${key === selected}" data-chip="${key}"><span><b>${escapeHtml(c.name)}</b><span class="num">${escapeHtml(c.size)}</span></span><i></i></button>`).join('')}</div>`
 }
 
 const VIEWS = {
@@ -115,14 +153,25 @@ const VIEWS = {
         <div class="fl-row"><span>Release</span><span class="num">${escapeHtml(manifest.version)} · ${escapeHtml(manifest.date)}</span></div>
         <div class="fl-row"><span>Erase saved Wi-Fi</span><button class="sw" type="button" role="switch" aria-checked="${erase}" data-erase aria-label="Erase saved Wi-Fi"></button></div>
       </div>
-      <button class="btn primary" type="button" data-go>${ICONS.usb} Flash termlet</button>
+      <button class="btn primary" type="button" data-prepare>${ICONS.usb} Flash termlet</button>
       <div class="fl-alt"><button type="button" data-cli>Use esptool instead</button><a class="link" href="${escapeHtml(c.mergedPath)}" download="${escapeHtml(c.bin)}">Download .bin</a></div>
       <div class="fl-code" data-code hidden><code>${escapeHtml(esptoolCommand(c))}</code><button class="btn" type="button" data-copy="${escapeHtml(esptoolCommand(c))}">Copy</button></div>`
+  },
+  prepare: (_manifest, chip) => {
+    const keyName = chip === 'esp8266' ? 'FLASH' : 'BOOT'
+    return `
+      <div class="fl-art">${uprightBoardSVG(chip)}</div>
+      <div class="fl-copy">
+        <h3 data-focus tabindex="-1">Hold ${keyName} to enter flash mode</h3>
+        <p>Press and hold <span class="fl-kbd">${keyName}</span> on the right side of the USB port, then click Proceed. Release it once writing starts.</p>
+      </div>
+      <button class="btn primary" type="button" data-go>Proceed to flash</button>
+      <div class="fl-alt"><button type="button" data-back>Back</button><span class="fl-hint">Right of the USB port</span></div>`
   },
   unsupported: (manifest, chip) => {
     const c = manifest.chips[chip]
     return `
-      <div class="fl-note">${ICONS.warn}<div><b>Continue on a computer</b><span>Flashing needs Chrome or Edge on a computer. Send yourself this link.</span></div></div>
+      <div class="fl-note">${ICONS.warn}<div><b>Continue on a computer</b><span>Flashing in the browser needs Web Serial on a computer. Open this link in a browser that supports it, or use esptool below.</span></div></div>
       <div class="fl-code fl-link"><code>${SITE_URL}</code><button class="btn" type="button" data-copy="https://${SITE_URL}">Copy link</button></div>
       <details class="fl-more"><summary>Other install methods</summary>
         ${chipPicker(manifest.chips, chip)}
@@ -141,7 +190,7 @@ const VIEWS = {
   done: () => `
     <div class="fl-note">${ICONS.ok}<div><b data-focus tabindex="-1">termlet is on your board</b><span>Now set it up from your phone.</span></div></div>
     <ol class="fl-steps">
-      <li>Plug it into your server<span>USB</span></li>
+      <li>Plug it into your desktop<span>USB</span></li>
       <li>Join its Wi-Fi<span>termlet-1.0</span></li>
       <li>Follow the setup page</li>
     </ol>
@@ -179,9 +228,19 @@ async function initFlasher(root) {
   let logLines = []
   let busy = false
 
+  const syncSteps = () => {
+    const active = state === 'done' ? 3 : state === 'ready' || state === 'unsupported' ? 1 : 2
+    document.querySelectorAll('[data-flash-steps] li').forEach((li) => {
+      const n = Number(li.dataset.step)
+      li.classList.toggle('active', n === active)
+      li.classList.toggle('done', n < active)
+    })
+  }
+
   const draw = (extra = {}) => {
     root.innerHTML = VIEWS[state](manifest, chip, { erase, log: logLines.slice(-6).join('\n'), ...extra })
     root.dataset.state = state
+    syncSteps()
   }
 
   const focusState = () => root.querySelector('[data-focus]')?.focus()
@@ -349,6 +408,14 @@ async function initFlasher(root) {
     } else if ('erase' in button.dataset) {
       erase = !erase
       button.setAttribute('aria-checked', String(erase))
+    } else if ('prepare' in button.dataset) {
+      state = 'prepare'
+      draw()
+      focusState()
+    } else if ('back' in button.dataset) {
+      state = 'ready'
+      draw()
+      root.querySelector(`[data-chip=${chip}]`)?.focus({ preventScroll: true })
     } else if ('go' in button.dataset) {
       flashBoard()
     } else if ('cli' in button.dataset) {

@@ -16,7 +16,7 @@
 .sw[aria-checked=true] { background: var(--blue); }
 .sw[aria-checked=true]::after { transform: translateX(14px); }
 .fl .btn.primary { width: 100%; height: 44px; }
-.fl-alt { display: flex; justify-content: space-between; margin-top: 12px; font-size: 13px; }
+.fl-alt { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; font-size: 13px; }
 .fl-alt button { border: 0; background: none; padding: 0; font: inherit; color: var(--muted); cursor: pointer; }
 .fl-code { display: flex; align-items: flex-start; gap: 10px; margin-top: 12px; padding: 10px 10px 10px 12px; border-radius: var(--r-sm); background: #f3f5f9; font: 12px/1.55 var(--mono); color: #334155; }
 .fl-code code { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; overflow: visible; padding: 3px 0; }
@@ -37,6 +37,7 @@
 .fl-log .bad { color: var(--err); }
 .fl-steps { margin: 8px 0 16px; padding: 0; list-style: none; counter-reset: s; }
 .fl-steps li { counter-increment: s; display: flex; align-items: center; gap: 12px; min-height: 44px; border-bottom: 1px solid var(--line-soft); font-size: 14px; }
+.fl-steps li:last-child { border-bottom: 0; }
 .fl-steps li::before { content: counter(s); width: 22px; height: 22px; border-radius: var(--r-sm); background: var(--blue-soft); color: var(--blue-ink); font: 600 12px/22px var(--sans); text-align: center; flex: none; }
 .fl-steps li span { margin-left: auto; color: var(--muted); font-family: var(--mono); font-size: 13px; }
 
@@ -76,3 +77,34 @@
 .fl-more summary { min-height: 48px; font-size: 14px; color: var(--muted); }
 .fl-more[open] summary { margin-bottom: 4px; }
 .sw::before { content: ''; position: absolute; inset: -13px -6px; }
+
+/* Active flash section stepper and BOOT/FLASH graphic step */
+.steps li.active::before { background: var(--blue); border-color: var(--blue); color: #fff; }
+.steps li.active { color: var(--ink); font-weight: 500; }
+.steps li.done::before { background: var(--blue-soft); border-color: #c7d6fe; color: var(--blue-ink); }
+.fl-art { background: #f8faff; border: 1px solid var(--line-soft); border-radius: var(--r-sm); padding: 14px 12px 10px; margin-bottom: 16px; }
+.fl-art svg { display: block; width: 100%; height: auto; }
+.b-pcb { fill: #fff; stroke: var(--blue); stroke-width: 1.25; }
+.b-mod { fill: #fff; stroke: #93b4fb; stroke-width: 1; }
+.b-ant { fill: none; stroke: #6b93f8; stroke-width: 1; }
+.b-shield { fill: var(--blue-soft); stroke: var(--blue); stroke-width: 1.1; }
+.b-pin { fill: #fff; stroke: #b6c8f7; stroke-width: 1; }
+.b-usb { fill: #f1f5f9; stroke: #475569; stroke-width: 1.25; }
+.b-btn { fill: #fff; stroke: #94a3b8; stroke-width: 1.1; }
+.b-cap { fill: #e2e8f0; stroke: #64748b; stroke-width: 1; }
+.b-hot { fill: var(--blue-soft); stroke: var(--blue); stroke-width: 1.6; }
+.b-hot-cap { fill: var(--blue); }
+.b-lbl-m { fill: var(--blue-ink); font: 600 10.5px var(--mono); text-anchor: middle; }
+.b-lbl-s { fill: var(--muted); font: 500 9px var(--mono); text-anchor: middle; }
+.b-lbl-end { fill: var(--muted); font: 500 10px var(--mono); text-anchor: end; }
+.b-lbl-start { fill: var(--muted); font: 500 9.5px var(--mono); text-anchor: start; }
+.b-lbl-hot { fill: var(--blue-ink); font: 600 11.5px var(--sans); text-anchor: start; }
+.b-call { stroke: var(--blue); stroke-width: 1.3; fill: none; }
+.b-call-idle { stroke: #cbd5e1; stroke-width: 1; fill: none; }
+.pulse-ring { fill: none; stroke: var(--blue); stroke-width: 1.6; transform-box: fill-box; transform-origin: center; animation: fl-pulse 1.8s ease-out infinite; }
+@keyframes fl-pulse { 0% { opacity: .85; transform: scale(.85); } 100% { opacity: 0; transform: scale(1.9); } }
+.fl-copy { margin-bottom: 16px; text-align: left; }
+.fl-copy h3 { font-size: 16px; font-weight: 600; letter-spacing: -.01em; color: var(--ink); }
+.fl-copy p { margin-top: 4px; color: var(--muted); font-size: 14px; line-height: 1.5; }
+.fl-kbd { display: inline-block; padding: 1px 6px; border-radius: 4px; border: 1px solid #c7d6fe; background: var(--blue-soft); color: var(--blue-ink); font: 600 12px/1.4 var(--mono); vertical-align: 1px; }
+.fl-hint { color: var(--muted); font-size: 12.5px; }
