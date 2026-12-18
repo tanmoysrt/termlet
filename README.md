@@ -59,22 +59,13 @@ An ESP32 dev board with a USB serial chip (CP2102 or CH340) and 4 MB of flash. T
 
 To keep the board cool, the radio sleeps between beacons while no terminal is open. The CPU runs at 160 MHz.
 
-## Build & test
+## Build
 
-Requirements: `arduino-cli` with the ESP32 core 4.0, Node.js (for `wrangler` and relay tests), Python 3, and `esptool`.
+Requirements: `arduino-cli` with the ESP32 core 4.0, Node.js (for `wrangler`) and `esptool`.
 
 ```bash
 arduino-cli compile --upload -p /dev/ttyUSB0 .   # firmware, with partitions.csv
 ./upload-fs.sh                                    # web files, relay.js and target.sh
-```
-
-Run unit tests and dry-run builds locally:
-
-```bash
-arduino-cli compile .
-./upload-fs.sh --build
-node --test relay/test/relay.test.js
-python3 -m unittest target/test_console.py
 ```
 
 Stop the bridge on the target (`systemctl stop termlet-console`) before you flash, because it holds the serial port.

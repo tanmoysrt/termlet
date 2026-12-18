@@ -165,10 +165,10 @@ def sanitize_hostname(hostname: str) -> bytes:
     return (cleaned or "target").encode("ascii")
 
 
-def list_network_cards(sys_net_dir: str = "/sys/class/net") -> bytes:
+def list_network_cards() -> bytes:
     """Returns up to four physical NICs formatted as wired-<mac> or wifi-<mac>."""
     cards: list[bytes] = []
-    for interface_path in sorted(glob.glob(os.path.join(sys_net_dir, "*"))):
+    for interface_path in sorted(glob.glob("/sys/class/net/*")):
         if not os.path.exists(os.path.join(interface_path, "device")):
             continue
         kind = b"wifi" if os.path.exists(os.path.join(interface_path, "wireless")) else b"wired"

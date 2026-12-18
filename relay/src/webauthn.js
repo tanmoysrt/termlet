@@ -186,7 +186,7 @@ async function verifySignature(passkey, signature, payload) {
 }
 
 // WebAuthn returns ASN.1 DER-encoded ECDSA signatures; WebCrypto expects raw 64-byte (r || s).
-export function derSignatureToRaw(der) {
+function derSignatureToRaw(der) {
   if (der[0] !== 0x30) {
     throw new Error("Bad signature encoding");
   }
@@ -213,7 +213,7 @@ export function derSignatureToRaw(der) {
   return concatBytes(readCoordinate(), readCoordinate());
 }
 
-export function decodeCbor(bytes) {
+function decodeCbor(bytes) {
   return decodeCborItem(bytes, 0)[0];
 }
 
