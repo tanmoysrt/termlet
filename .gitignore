@@ -4,6 +4,10 @@ build/
 *.elf
 *.map
 
+# Python bytecode
+__pycache__/
+*.pyc
+
 # Secrets: never commit
 secrets.h
 .env

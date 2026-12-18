@@ -14,7 +14,7 @@ Plug the board into a USB port of the computer that you want to control. This co
 - **Restart and power off.** The target menu restarts or stops the target. Each action asks for a second tap.
 - **Wake-on-LAN.** Pick the target's network card, a device found on your network, or a MAC address. Then the Wake button turns on the target. This is off until you set it.
 - **Setup from a phone.** The board starts a Wi-Fi hotspot called `termlet-1.0`. The setup page joins your Wi-Fi network, creates the password or deploys the relay, and adds the first passkey.
-- **Reset.** Hold the BOOT button for 10 seconds to start setup again. The LED flickers while you hold it and blinks three times before the board restarts.
+- **Reset.** Hold the BOOT button for 10 seconds to start setup again. Progress prints to open terminals before the board restarts.
 
 ## How it works
 
@@ -30,6 +30,8 @@ browser ── HTTPS ──▶ Cloudflare relay ◀── WSS (board connects ou
 
 The board deploys the relay itself during setup. It needs a Cloudflare API token with the Workers Scripts edit permission once. Delete the token after setup.
 
+For module boundaries, FreeRTOS tasks, wire protocols, and security internals, see [docs/architecture.md](docs/architecture.md).
+
 ## Set up
 
 1. Flash the firmware and the web files (see [Build](#build)).
@@ -37,7 +39,7 @@ The board deploys the relay itself during setup. It needs a Cloudflare API token
 3. Join the `termlet-1.0` hotspot and follow the setup page.
 4. On the target, run the installer that the console shows:
 
-   ```
+   ```bash
    curl -fsSL https://<your address>/target.sh | sudo bash
    ```
 
@@ -53,31 +55,41 @@ The board deploys the relay itself during setup. It needs a Cloudflare API token
 
 ## Hardware
 
-An ESP32 dev board with a USB serial chip (CP2102 or CH340) and 4 MB of flash. The firmware uses about 1.36 MB of the 1.75 MB app slot and 64 KB of RAM. The web files use about 190 KB of the 384 KB file system.
+An ESP32 dev board with a USB serial chip (CP2102 or CH340) and 4 MB of flash. The firmware uses about 1.36 MB of the 1.75 MB app slot and 64 KB of RAM. The web files use about 195 KB of the 384 KB file system.
 
 To keep the board cool, the radio sleeps between beacons while no terminal is open. The CPU runs at 160 MHz.
 
-## Build
+## Build & test
 
-Requirements: `arduino-cli` with the ESP32 core 4.0, Node.js (for `wrangler`) and `esptool`.
+Requirements: `arduino-cli` with the ESP32 core 4.0, Node.js (for `wrangler` and relay tests), Python 3, and `esptool`.
 
-```
+```bash
 arduino-cli compile --upload -p /dev/ttyUSB0 .   # firmware, with partitions.csv
 ./upload-fs.sh                                    # web files, relay.js and target.sh
 ```
 
+Run unit tests and dry-run builds locally:
+
+```bash
+arduino-cli compile .
+./upload-fs.sh --build
+node --test relay/test/relay.test.js
+python3 -m unittest target/test_console.py
+```
+
 Stop the bridge on the target (`systemctl stop termlet-console`) before you flash, because it holds the serial port.
 
-## Files
+## Repository layout
 
 | Path | Contents |
 |---|---|
-| `termlet.ino` | Start-up and the main loop |
-| `WifiLink.h`, `Settings.h`, `Auth.h` | Wi-Fi, saved settings, password and sessions |
-| `SerialBridge.h`, `Target.h` | Serial to terminals, target status and commands |
-| `WebUi.h`, `SetupApi.h` | Web server and setup API |
-| `Tunnel.h`, `RelayDeploy.h`, `Cloudflare.h` | Relay connection and relay deploy |
-| `Lan.h`, `ResetButton.h` | Network scan, Wake-on-LAN, BOOT reset |
-| `data/` | Web page: console, setup, Wake-on-LAN |
-| `relay/` | Cloudflare Worker: passkeys, sessions, the tunnel to the board |
-| `target/` | Bridge, services and installer for the target |
+| `termlet.ino` | Composition root: mode selection and main loop |
+| `src/core/` | Hardware config, NVS settings, JSON builder, cookies, BOOT reset |
+| `src/network/` | Wi-Fi link, captive-portal hotspot, ARP LAN scanner, Wake-on-LAN |
+| `src/console/` | UART serial bridge, 8 KB history ring buffer, target heartbeat & SysRq |
+| `src/relay/` | Cloudflare REST client, async Worker deployer, outbound WSS tunnel |
+| `src/web/` | Password auth, HTTP server, guided setup API |
+| `data/` | Browser UI (ES modules, stylesheets, vendored xterm.js & qrcode.js) |
+| `relay/` | Cloudflare Worker relay: passkeys, sessions, HTTP/terminal multiplexing |
+| `target/` | Linux serial-to-PTY bridge, systemd units, SELinux policy, installer |
+| `docs/` | Architecture and protocol reference |
