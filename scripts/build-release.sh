@@ -104,7 +104,7 @@ manifest = {
         "esp8266": {
             "name": "ESP8266",
             "price": "$3",
-            "board": "Wemos D1 mini, NodeMCU",
+            "board": "NodeMCU, Wemos D1 mini",
             "size": format_size(esp8266_dl),
             "baudrate": 460800,
             "bin": "termlet-esp8266.bin",

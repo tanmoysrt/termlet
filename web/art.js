@@ -2,26 +2,27 @@
 const pins = (xs, ys) => xs.flatMap((x) => ys.map((y) => `<circle cx="${x}" cy="${y}" r="3.6"/>`)).join('')
 const range = (from, step, count) => Array.from({ length: count }, (_, i) => from + i * step)
 
-// Callouts shown as numbers on phone: [callout index, x shift]. Antenna, LED, CH340, USB.
-const NUMBERED = [[0, 0], [3, 0], [2, -14], [5, 0]]
+// Callouts shown as numbers on phone: [callout index, x shift]. Antenna, LED, CP2102, USB.
+const NUMBERED = [[0, 0], [3, 0], [2, -16], [5, 0]]
 
 const BOARDS = {
   esp8266: {
-    w: 260, h: 210, mm: ['34.2 mm', '25.6 mm'],
+    w: 260, h: 244, mm: ['48.0 mm', '25.4 mm'],
     callouts: [
-      ['l', 74, 34, 'Wi-Fi antenna'], ['l', 50, 92, 'ESP8266, 80 MHz'], ['l', 104, 162, 'CH340 USB serial'],
-      ['r', 206, 30, 'Status LED'], ['r', 210, 110, '4 MB flash'], ['r', 196, 190, 'Micro-USB to the server'],
+      ['l', 74, 34, 'Wi-Fi antenna'], ['l', 50, 92, 'ESP8266, 160 MHz'], ['l', 112, 162, 'CP2102 USB serial'],
+      ['r', 206, 30, 'Status LED'], ['r', 210, 108, '4 MB flash'], ['r', 154, 219, 'Micro-USB to the desktop'],
     ],
     body: `
-      <rect class="pcb" x="10" y="10" width="240" height="180"/>
-      <rect x="40" y="18" width="180" height="120"/>
+      <rect class="pcb" x="10" y="10" width="240" height="214"/>
+      <rect x="40" y="18" width="180" height="118"/>
       <path class="thin" d="M56 40h18v-12h12v12h12v-12h12v12h12v-12h12v12h12v-12h12v12h16"/>
-      <rect class="shield" x="50" y="52" width="160" height="78"/>
+      <rect class="shield" x="50" y="52" width="160" height="76"/>
       <text x="130" y="88">ESP-12F</text><text class="small" x="130" y="104">ESP8266EX · 4 MB</text>
-      <g class="holes">${pins([24, 236], range(30, 20, 8))}</g>
-      <rect x="36" y="154" width="22" height="16"/><circle cx="47" cy="162" r="4"/>
-      <rect x="104" y="150" width="34" height="24"/><text class="small" x="121" y="166">CH340</text>
-      <rect class="usb" x="150" y="176" width="46" height="24"/>
+      <g class="holes">${pins([24, 236], range(28, 20, 10))}</g>
+      <rect x="112" y="148" width="36" height="28"/><text class="small" x="130" y="165">CP2102</text>
+      <rect x="52" y="188" width="24" height="18"/><circle cx="64" cy="197" r="4"/><text class="small" x="64" y="182">RST</text>
+      <rect x="184" y="188" width="24" height="18"/><circle cx="196" cy="197" r="4"/><text class="small" x="196" y="182">FLASH</text>
+      <rect class="usb" x="106" y="206" width="48" height="26"/>
       <circle class="led" cx="206" cy="30" r="2.6"/>`,
   },
   esp32: {
