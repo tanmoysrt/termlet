@@ -47,6 +47,25 @@ const ICONS = {
   err: '<svg viewBox="0 0 24 24" fill="none" stroke="#d92d20" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/></svg>',
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function makeBoardReset(transport, resetDelay) {
+  return {
+    async reset() {
+      const port = transport.device
+      await port.setSignals({ dataTerminalReady: false, requestToSend: false })
+      await port.setSignals({ dataTerminalReady: true, requestToSend: true })
+      await port.setSignals({ dataTerminalReady: false, requestToSend: true })
+      await sleep(100)
+      await port.setSignals({ dataTerminalReady: true, requestToSend: false })
+      await sleep(resetDelay)
+      await port.setSignals({ dataTerminalReady: false, requestToSend: false })
+    },
+  }
+}
+
 function escapeHtml(text) {
   return String(text).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]))
 }
@@ -202,7 +221,7 @@ async function initFlasher(root) {
     }
 
     busy = true
-    logLines = ['Connecting to board over USB serial']
+    logLines = ['Connecting to board over USB serial', 'On some ESP32 boards, hold BOOT while connecting']
     state = 'flashing'
     draw({ pct: 0, statusLabel: 'Connecting to board' })
     focusState()
@@ -215,6 +234,9 @@ async function initFlasher(root) {
         transport,
         baudrate: 460800,
         romBaudrate: 115200,
+        resetConstructors: {
+          classicReset: (t, delay) => makeBoardReset(t, delay),
+        },
         terminal: {
           clean: () => {},
           writeLine: (line) => appendLog(line),
@@ -222,7 +244,16 @@ async function initFlasher(root) {
         },
       })
 
-      const detectedDesc = await loader.main()
+      let detectedDesc
+      try {
+        detectedDesc = await loader.main()
+      } catch (connectErr) {
+        const raw = transport.peek ? new TextDecoder('latin1').decode(transport.peek()) : ''
+        if (/boot:0x13/i.test(raw)) {
+          throw new Error('Board booted normally instead of download mode. Hold BOOT, click Try again, and release BOOT once writing starts.')
+        }
+        throw connectErr
+      }
       const chipFamily = loader.chip?.CHIP_NAME || detectedDesc
       const detectedKey = resolveDetectedChip(chipFamily, detectedDesc)
 
