@@ -1,4 +1,5 @@
 import {
+  constantTimeEquals,
   extractChallenge,
   randomToken,
   sha256Hex,
@@ -177,7 +178,12 @@ export class RelayAuth {
 
     if (challengeRecord.code) {
       const currentCode = await this.storage.get("code");
-      if (!currentCode || currentCode.hash !== challengeRecord.code) {
+      if (
+        !currentCode ||
+        currentCode.expires < Date.now() ||
+        currentCode.tries >= MAX_CODE_ATTEMPTS ||
+        !constantTimeHexEquals(currentCode.hash, challengeRecord.code)
+      ) {
         throw new Error("The code was used or expired. Get a new one.");
       }
     }
@@ -186,6 +192,14 @@ export class RelayAuth {
       ...expected,
       challenge: challengeRecord.challenge,
     });
+
+    if (challengeRecord.code) {
+      const currentCode = await this.storage.get("code");
+      if (!currentCode || !constantTimeHexEquals(currentCode.hash, challengeRecord.code)) {
+        throw new Error("The code was used or expired. Get a new one.");
+      }
+      await this.storage.delete("code");
+    }
 
     const now = Date.now();
     const passkey = {
@@ -201,7 +215,6 @@ export class RelayAuth {
       return jsonResponse({ name: passkey.name });
     }
 
-    await this.storage.delete("code");
     this.relay.notifyBoard({ event: "enrolled", name: passkey.name });
     return this.createSessionResponse(passkey.id);
   }
@@ -276,7 +289,7 @@ export class RelayAuth {
       return "The code expired. Get a new one on termlet.";
     }
 
-    if ((await sha256Hex(candidateCode)) === record.hash) {
+    if (constantTimeHexEquals(await sha256Hex(candidateCode), record.hash)) {
       return null;
     }
 
@@ -364,6 +377,12 @@ export class RelayAuth {
     bucket.count += 1;
     return bucket.count > RATE_LIMIT_PER_MINUTE;
   }
+}
+
+const textEncoder = new TextEncoder();
+
+function constantTimeHexEquals(left, right) {
+  return constantTimeEquals(textEncoder.encode(String(left || "")), textEncoder.encode(String(right || "")));
 }
 
 function readSessionCookie(request) {

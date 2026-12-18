@@ -49,7 +49,14 @@ export function extractChallenge(clientDataJsonBase64) {
 export async function verifyRegistration(response, expected) {
   verifyClientData(response.clientDataJSON, "webauthn.create", expected);
   const attestation = decodeCbor(base64Url.decode(response.attestationObject));
-  const auth = await parseAuthenticatorData(attestation.get("authData"), expected.rpId);
+  if (!(attestation instanceof Map)) {
+    throw new Error("Bad attestation");
+  }
+  const authData = attestation.get("authData");
+  if (!(authData instanceof Uint8Array)) {
+    throw new Error("Missing authenticator data");
+  }
+  const auth = await parseAuthenticatorData(authData, expected.rpId);
 
   if (!auth.credential) {
     throw new Error("No credential in the response");
@@ -114,9 +121,15 @@ async function parseAuthenticatorData(bytes, rpId) {
     return { signCount };
   }
 
+  if (bytes.length < 55) {
+    throw new Error("Short authenticator data");
+  }
   const credentialIdLength = (bytes[53] << 8) | bytes[54];
+  if (credentialIdLength === 0 || 55 + credentialIdLength >= bytes.length) {
+    throw new Error("Bad credential length");
+  }
   const credentialId = bytes.subarray(55, 55 + credentialIdLength);
-  const [coseMap] = decodeCborItem(bytes, 55 + credentialIdLength);
+  const [coseMap] = decodeCborItem(bytes, 55 + credentialIdLength, 0);
 
   return {
     signCount,
@@ -128,29 +141,42 @@ async function parseAuthenticatorData(bytes, rpId) {
 }
 
 function coseToJwk(coseMap) {
+  if (!(coseMap instanceof Map)) {
+    throw new Error("Bad public key");
+  }
   const keyType = coseMap.get(1);
   const algorithm = coseMap.get(3);
 
   if (keyType === 2 && algorithm === -7 && coseMap.get(-1) === 1) {
+    const x = coseMap.get(-2);
+    const y = coseMap.get(-3);
+    if (!(x instanceof Uint8Array) || !(y instanceof Uint8Array) || x.length !== 32 || y.length !== 32) {
+      throw new Error("Bad EC key");
+    }
     return {
       alg: algorithm,
       jwk: {
         kty: "EC",
         crv: "P-256",
-        x: base64Url.encode(coseMap.get(-2)),
-        y: base64Url.encode(coseMap.get(-3)),
+        x: base64Url.encode(x),
+        y: base64Url.encode(y),
       },
     };
   }
 
   if (keyType === 3 && algorithm === -257) {
+    const n = coseMap.get(-1);
+    const e = coseMap.get(-2);
+    if (!(n instanceof Uint8Array) || !(e instanceof Uint8Array) || n.length < 128 || e.length === 0) {
+      throw new Error("Bad RSA key");
+    }
     return {
       alg: algorithm,
       jwk: {
         kty: "RSA",
         alg: "RS256",
-        n: base64Url.encode(coseMap.get(-1)),
-        e: base64Url.encode(coseMap.get(-2)),
+        n: base64Url.encode(n),
+        e: base64Url.encode(e),
       },
     };
   }
@@ -187,22 +213,28 @@ async function verifySignature(passkey, signature, payload) {
 
 // WebAuthn returns ASN.1 DER-encoded ECDSA signatures; WebCrypto expects raw 64-byte (r || s).
 function derSignatureToRaw(der) {
-  if (der[0] !== 0x30) {
+  if (der.length < 8 || der[0] !== 0x30 || der[1] + 2 !== der.length) {
     throw new Error("Bad signature encoding");
   }
 
   let cursor = 2;
   const readCoordinate = () => {
-    if (der[cursor] !== 0x02) {
+    if (cursor + 2 > der.length || der[cursor] !== 0x02) {
       throw new Error("Bad signature encoding");
     }
 
     const length = der[cursor + 1];
+    if (length === 0 || cursor + 2 + length > der.length) {
+      throw new Error("Bad signature encoding");
+    }
     let integerBytes = der.subarray(cursor + 2, cursor + 2 + length);
     cursor += 2 + length;
 
     while (integerBytes.length > 32 && integerBytes[0] === 0) {
       integerBytes = integerBytes.subarray(1);
+    }
+    if (integerBytes.length > 32) {
+      throw new Error("Bad signature encoding");
     }
 
     const padded = new Uint8Array(32);
@@ -210,29 +242,43 @@ function derSignatureToRaw(der) {
     return padded;
   };
 
-  return concatBytes(readCoordinate(), readCoordinate());
+  const raw = concatBytes(readCoordinate(), readCoordinate());
+  if (cursor !== der.length) {
+    throw new Error("Bad signature encoding");
+  }
+  return raw;
 }
+
+const MAX_CBOR_DEPTH = 8;
+const MAX_CBOR_ITEMS = 128;
 
 function decodeCbor(bytes) {
-  return decodeCborItem(bytes, 0)[0];
+  return decodeCborItem(bytes, 0, 0)[0];
 }
 
-function decodeCborItem(bytes, offset) {
+function decodeCborItem(bytes, offset, depth) {
+  if (depth > MAX_CBOR_DEPTH || offset >= bytes.length) {
+    throw new Error("Malformed CBOR");
+  }
   const majorType = bytes[offset] >> 5;
   const additionalInfo = bytes[offset] & 0x1f;
   let cursor = offset + 1;
 
   let value = additionalInfo;
   if (additionalInfo === 24) {
+    if (cursor + 1 > bytes.length) throw new Error("Malformed CBOR");
     value = bytes[cursor];
     cursor += 1;
   } else if (additionalInfo === 25) {
+    if (cursor + 2 > bytes.length) throw new Error("Malformed CBOR");
     value = (bytes[cursor] << 8) | bytes[cursor + 1];
     cursor += 2;
   } else if (additionalInfo === 26) {
+    if (cursor + 4 > bytes.length) throw new Error("Malformed CBOR");
     value = new DataView(bytes.buffer, bytes.byteOffset + cursor, 4).getUint32(0);
     cursor += 4;
   } else if (additionalInfo === 27) {
+    if (cursor + 8 > bytes.length) throw new Error("Malformed CBOR");
     value = Number(new DataView(bytes.buffer, bytes.byteOffset + cursor, 8).getBigUint64(0));
     cursor += 8;
   } else if (additionalInfo > 27) {
@@ -245,25 +291,29 @@ function decodeCborItem(bytes, offset) {
     case 1:
       return [-1 - value, cursor];
     case 2:
+      if (value > bytes.length - cursor) throw new Error("Malformed CBOR");
       return [bytes.subarray(cursor, cursor + value), cursor + value];
     case 3:
+      if (value > bytes.length - cursor) throw new Error("Malformed CBOR");
       return [textDecoder.decode(bytes.subarray(cursor, cursor + value)), cursor + value];
     case 4: {
+      if (value > MAX_CBOR_ITEMS) throw new Error("CBOR too large");
       const array = [];
       for (let index = 0; index < value; index++) {
         let element;
-        [element, cursor] = decodeCborItem(bytes, cursor);
+        [element, cursor] = decodeCborItem(bytes, cursor, depth + 1);
         array.push(element);
       }
       return [array, cursor];
     }
     case 5: {
+      if (value > MAX_CBOR_ITEMS) throw new Error("CBOR too large");
       const map = new Map();
       for (let index = 0; index < value; index++) {
         let key;
         let entryValue;
-        [key, cursor] = decodeCborItem(bytes, cursor);
-        [entryValue, cursor] = decodeCborItem(bytes, cursor);
+        [key, cursor] = decodeCborItem(bytes, cursor, depth + 1);
+        [entryValue, cursor] = decodeCborItem(bytes, cursor, depth + 1);
         map.set(key, entryValue);
       }
       return [map, cursor];
@@ -282,7 +332,7 @@ function concatBytes(left, right) {
   return combined;
 }
 
-function constantTimeEquals(left, right) {
+export function constantTimeEquals(left, right) {
   if (left.length !== right.length) {
     return false;
   }

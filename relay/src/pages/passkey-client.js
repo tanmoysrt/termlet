@@ -77,4 +77,5 @@ const Passkey = (() => {
 
   return { signIn, add, post, message };
 })();
+window.Passkey = Passkey;
 `;

@@ -56,6 +56,9 @@ export class Relay extends DurableObject {
     if (url.pathname === "/ws") {
       return this.acceptTerminalConnection(request, url, session);
     }
+    if (request.method !== "GET" && request.method !== "HEAD" && request.headers.get("Origin") !== url.origin) {
+      return jsonResponse({ error: "Bad origin" }, 403);
+    }
 
     return this.proxyHttpRequest(request, url);
   }
@@ -120,7 +123,12 @@ export class Relay extends DurableObject {
     const reader = new HttpResponseReader();
 
     const responsePromise = new Promise((resolve) => {
+      let finished = false;
       const complete = (response) => {
+        if (finished) {
+          return;
+        }
+        finished = true;
         clearTimeout(timeoutId);
         this.pendingHttp.delete(streamId);
         this.releaseHttpSlot();
@@ -206,7 +214,11 @@ export class Relay extends DurableObject {
     }
 
     if (frame.type === FRAME_TYPE.CONTROL) {
-      this.handleBoardControl(JSON.parse(textDecoder.decode(frame.payload)));
+      try {
+        this.handleBoardControl(JSON.parse(textDecoder.decode(frame.payload)));
+      } catch {
+        // Ignore malformed control payloads.
+      }
       return;
     }
 
@@ -258,8 +270,13 @@ export class Relay extends DurableObject {
   }
 
   closeTerminals(sessionKey) {
+    const board = this.getBoardSocket();
     for (const socket of this.ctx.getWebSockets("term")) {
-      if (!sessionKey || socket.deserializeAttachment()?.session === sessionKey) {
+      const attachment = socket.deserializeAttachment();
+      if (!sessionKey || attachment?.session === sessionKey) {
+        if (attachment?.id) {
+          board?.send(encodeFrame(FRAME_TYPE.CLOSE, attachment.id));
+        }
         safeCloseWebSocket(socket, 4401, "Signed out");
       }
     }
