@@ -51,9 +51,10 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-function makeBoardReset(transport, resetDelay) {
+function makeBoardReset(transport, resetDelay, shouldSkip) {
   return {
     async reset() {
+      if (shouldSkip()) return
       const port = transport.device
       await port.setSignals({ dataTerminalReady: false, requestToSend: false })
       await port.setSignals({ dataTerminalReady: true, requestToSend: true })
@@ -227,6 +228,8 @@ async function initFlasher(root) {
     focusState()
 
     let transport
+    let sawNormalBoot = false
+    let resetAttempt = 0
     try {
       // Connect and detect the chip BEFORE downloading any firmware binary.
       transport = new Transport(port, false)
@@ -234,12 +237,22 @@ async function initFlasher(root) {
         transport,
         baudrate: 460800,
         romBaudrate: 115200,
+        debugLogging: true,
         resetConstructors: {
-          classicReset: (t, delay) => makeBoardReset(t, delay),
+          // Try syncing first without resetting in case the board is already in download mode.
+          classicReset: (t, delay) => makeBoardReset(t, delay, () => resetAttempt++ === 0),
         },
         terminal: {
           clean: () => {},
-          writeLine: (line) => appendLog(line),
+          writeLine: (line) => {
+            const text = String(line || '')
+            if (/bootMode:0x1[0-9a-f]/i.test(text) || /boot:0x1[0-9a-f]/i.test(text)) {
+              sawNormalBoot = true
+            }
+            if (!text.startsWith('Debug:')) {
+              appendLog(text)
+            }
+          },
           write: () => {},
         },
       })
@@ -248,9 +261,8 @@ async function initFlasher(root) {
       try {
         detectedDesc = await loader.main()
       } catch (connectErr) {
-        const raw = transport.peek ? new TextDecoder('latin1').decode(transport.peek()) : ''
-        if (/boot:0x13/i.test(raw)) {
-          throw new Error('Board booted normally instead of download mode. Hold BOOT, click Try again, and release BOOT once writing starts.')
+        if (sawNormalBoot) {
+          throw new Error('Board booted normally instead of download mode. Hold BOOT on the board, click Try again, and release BOOT once writing starts.')
         }
         throw connectErr
       }
