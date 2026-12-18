@@ -1,184 +1,398 @@
-// The target: the computer on the serial cable. Its chip menu (Restart, Power off, Wake,
-// Wake-on-LAN), the card over the terminal when it isn't answering, and the Wake-on-LAN page.
-// The board reports it in each status as target {name, cards, seen} and wol {mac, label}.
+import { BoardApi, sleep } from "./api.js";
+import { MenuPage } from "./menus.js";
+import { ICONS, copyText, escapeHtml, renderMenuRow, renderWifiIcon } from "./ui.js";
 
-const Target = {
-  ONLINE_S: 15,
-  of: (info) => info?.target || { name: "", cards: "", seen: -1 },
-  online: (info) => Target.of(info).seen >= 0 && Target.of(info).seen < Target.ONLINE_S,
-  name: (info) => Target.of(info).name || "The target",
+const byId = (id) => document.getElementById(id);
 
-  // "wired-aabbccddeeff,wifi-..." as [{kind, mac}].
-  cards: (info) =>
-    Target.of(info)
+const renderIconTile = (iconHtml) => `<span class="tile-ico">${iconHtml}</span>`;
+
+/**
+ * Target host helpers and menu rendering for the computer attached to the USB serial port.
+ */
+export const TargetModel = {
+  ONLINE_WINDOW_SECONDS: 15,
+
+  of(statusInfo) {
+    return statusInfo?.target || { name: "", cards: "", seen: -1 };
+  },
+
+  isOnline(statusInfo) {
+    const target = TargetModel.of(statusInfo);
+    return target.seen >= 0 && target.seen < TargetModel.ONLINE_WINDOW_SECONDS;
+  },
+
+  displayName(statusInfo) {
+    return TargetModel.of(statusInfo).name || "The target";
+  },
+
+  parseCards(statusInfo) {
+    return TargetModel.of(statusInfo)
       .cards.split(",")
       .filter(Boolean)
-      .map((c) => ({ kind: c.split("-")[0], mac: c.split("-")[1].match(/../g).join(":") })),
+      .map((entry) => {
+        const [kind, rawMac] = entry.split("-");
+        return { kind, mac: rawMac.match(/../g).join(":") };
+      });
+  },
 
-  // The chip menu: state, then actions that fit it, then the Wake-on-LAN row.
-  menu(status) {
-    const info = status.info, on = Target.online(info), wol = info.wol || {};
-    const state = on ? '<span class="muted state"><span class="ok-dot"></span>Online</span>' : '<span class="muted">Off or asleep</span>';
-    const ask = (act, icon, label, sure) =>
-      status.sure === act ? `<div class="item"><div class="row danger" data-act="${act}" tabindex="0" role="button">${icon}<span class="name">${sure}</span></div></div>` : menuRow(act, icon, label);
-    const dim = (icon, label) => `<div class="item"><div class="row dim">${icon}<span class="name">${label}</span></div></div>`;
-    const actions = on
-      ? ask("restart", I.restart, "Restart", `Tap again to restart ${esc(Target.name(info))}`) + ask("off", I.power, "Power off", "Tap again to power off")
-      : (wol.mac ? menuRow("wake", I.wake, "Wake") : "") + dim(I.restart, "Restart") + dim(I.power, "Power off");
-    const wolEnd = `<span class="end">${esc(wol.mac ? wol.label || "On" : "Off")}<span class="lane">${I.chev}</span></span>`;
-    return `<div class="pop-head">${I.laptop}<span class="grow">${esc(Target.name(info))}</span>${state}</div>
-      <div class="group menu">${actions}</div>
-      <div class="group menu"><div class="item"><div class="row" data-act="wol" tabindex="0" role="button">${I.wake}<span class="name">Wake-on-LAN</span>${wolEnd}</div></div></div>`;
+  renderMenu(statusController) {
+    const info = statusController.info;
+    const online = TargetModel.isOnline(info);
+    const wol = info.wol || {};
+    const statusBadge = online
+      ? '<span class="muted state"><span class="ok-dot"></span>Online</span>'
+      : '<span class="muted">Off or asleep</span>';
+
+    const confirmRow = (action, icon, label, confirmLabel) =>
+      statusController.pendingConfirm === action
+        ? `<div class="item"><div class="row danger" data-act="${action}" tabindex="0" role="button">${icon}<span class="name">${confirmLabel}</span></div></div>`
+        : renderMenuRow(action, icon, label);
+
+    const disabledRow = (icon, label) =>
+      `<div class="item"><div class="row dim">${icon}<span class="name">${label}</span></div></div>`;
+
+    const actionRows = online
+      ? confirmRow("restart", ICONS.restart, "Restart", `Tap again to restart ${escapeHtml(TargetModel.displayName(info))}`) +
+        confirmRow("off", ICONS.power, "Power off", "Tap again to power off")
+      : (wol.mac ? renderMenuRow("wake", ICONS.wake, "Wake") : "") +
+        disabledRow(ICONS.restart, "Restart") +
+        disabledRow(ICONS.power, "Power off");
+
+    const wolBadge = `<span class="end">${escapeHtml(wol.mac ? wol.label || "On" : "Off")}<span class="lane">${ICONS.chevron}</span></span>`;
+
+    return `
+      <div class="pop-head">
+        ${ICONS.laptop}
+        <span class="grow">${escapeHtml(TargetModel.displayName(info))}</span>
+        ${statusBadge}
+      </div>
+      <div class="group menu">${actionRows}</div>
+      <div class="group menu">
+        <div class="item">
+          <div class="row" data-act="wol" tabindex="0" role="button">
+            ${ICONS.wake}
+            <span class="name">Wake-on-LAN</span>
+            ${wolBadge}
+          </div>
+        </div>
+      </div>`;
   },
 };
 
-// Over the terminal while the board is up but the target isn't answering: how to set it up, or
-// that it stopped, with Connect (ask its bridge to answer now) and Wake when that is set.
-class TargetCard {
-  constructor(status) {
-    this.status = status;
-    this.el = $("over");
-    this.el.addEventListener("click", (e) => this.click(e));
+/**
+ * Overlay card displayed over the terminal when the board is reachable but the target bridge
+ * has never connected or stopped answering heartbeats.
+ */
+export class TargetOfflineCard {
+  constructor(statusController, onToast) {
+    this.status = statusController;
+    this.onToast = onToast;
+    this.container = byId("over");
+    this.isProbing = false;
+    this.probeFailed = false;
+    this.renderedHtml = "";
+    this.probeTimer = null;
+
+    this.container.addEventListener("click", (event) => this.handleClick(event));
   }
 
   render() {
     const info = this.status.info;
-    const show = this.status.up && info && !Target.online(info);
-    document.body.classList.toggle("lost", !!show);
-    if (!show) this.trying = this.failed = false;
-    const html = show ? this.card(info) : "";
-    if (html === this.html) return;
-    this.html = html;
-    this.el.innerHTML = html;
-    this.el.hidden = !show;
-  }
+    const shouldShow = this.status.isOnline && Boolean(info) && !TargetModel.isOnline(info);
 
-  card(info) {
-    if (Target.of(info).seen < 0) {
-      const cmd = `curl -fsSL ${info.mode === "anywhere" ? "https" : "http"}://${info.host}/target.sh | sudo bash`;
-      return `<div class="card">${tile(I.term)}<h2>Set up the target</h2><p class="muted">Run this on the computer termlet is plugged into.</p>
-        <div class="cmd"><code>${esc(cmd)}</code><button class="btn icon ghost" data-copy="${esc(cmd)}" aria-label="Copy command">${I.copy}</button></div></div>`;
+    document.body.classList.toggle("lost", shouldShow);
+    if (!shouldShow) {
+      this.isProbing = false;
+      this.probeFailed = false;
     }
-    const since = new Date(Date.now() - Target.of(info).seen * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-    const line = this.failed ? '<p class="errtxt">No answer. Check that it is on and the USB cable is in.</p>' : `<p class="muted">Its console stopped answering at ${since}.</p>`;
-    const connect = this.trying ? '<button class="btn primary" disabled><span class="spin"></span>Connecting</button>' : '<button class="btn primary" data-do="connect">Connect</button>';
-    const wake = info.wol?.mac ? `<button class="btn" data-do="wake">${I.wake}Wake</button>` : "";
-    return `<div class="card">${tile(I.laptop)}<h2>${esc(Target.name(info))} isn't connected</h2>${line}<div class="btns">${connect}${wake}</div></div>`;
+
+    const nextHtml = shouldShow ? this.buildCardHtml(info) : "";
+    if (nextHtml === this.renderedHtml) {
+      return;
+    }
+
+    this.renderedHtml = nextHtml;
+    this.container.innerHTML = nextHtml;
+    this.container.hidden = !shouldShow;
   }
 
-  click(e) {
-    const copy = e.target.closest("[data-copy]");
-    if (copy) return copyText(copy.dataset.copy) && toast("Copied");
-    const act = e.target.closest("[data-do]")?.dataset.do;
-    if (act === "wake") this.status.con.control("w");
-    if (act !== "connect") return;
-    this.trying = true;
-    this.failed = false;
+  buildCardHtml(info) {
+    if (TargetModel.of(info).seen < 0) {
+      const protocol = info.mode === "anywhere" ? "https" : "http";
+      const installCmd = `curl -fsSL ${protocol}://${info.host}/target.sh | sudo bash`;
+      return `
+        <div class="card">
+          ${renderIconTile(ICONS.terminal)}
+          <h2>Set up the target</h2>
+          <p class="muted">Run this on the computer termlet is plugged into.</p>
+          <div class="cmd">
+            <code>${escapeHtml(installCmd)}</code>
+            <button class="btn icon ghost" data-copy="${escapeHtml(installCmd)}" aria-label="Copy command">${ICONS.copy}</button>
+          </div>
+        </div>`;
+    }
+
+    const lostAt = new Date(Date.now() - TargetModel.of(info).seen * 1000).toLocaleTimeString(
+      undefined,
+      { hour: "2-digit", minute: "2-digit" },
+    );
+    const statusLine = this.probeFailed
+      ? '<p class="errtxt">No answer. Check that it is on and the USB cable is in.</p>'
+      : `<p class="muted">Its console stopped answering at ${lostAt}.</p>`;
+    const connectButton = this.isProbing
+      ? '<button class="btn primary" disabled><span class="spin"></span>Connecting</button>'
+      : '<button class="btn primary" data-do="connect">Connect</button>';
+    const wakeButton = info.wol?.mac
+      ? `<button class="btn" data-do="wake">${ICONS.wake}Wake</button>`
+      : "";
+
+    return `
+      <div class="card">
+        ${renderIconTile(ICONS.laptop)}
+        <h2>${escapeHtml(TargetModel.displayName(info))} isn't connected</h2>
+        ${statusLine}
+        <div class="btns">${connectButton}${wakeButton}</div>
+      </div>`;
+  }
+
+  handleClick(event) {
+    const copyButton = event.target.closest("[data-copy]");
+    if (copyButton) {
+      if (copyText(copyButton.dataset.copy)) {
+        this.onToast("Copied");
+      }
+      return;
+    }
+
+    const action = event.target.closest("[data-do]")?.dataset.do;
+    if (action === "wake") {
+      this.status.console.sendControl("w");
+      return;
+    }
+    if (action !== "connect") {
+      return;
+    }
+
+    this.isProbing = true;
+    this.probeFailed = false;
     this.render();
-    this.status.con.control("c");
-    clearTimeout(this.timer);
-    this.timer = setTimeout(() => {
-      this.trying = false;
-      this.failed = !Target.online(this.status.info);
+    this.status.console.sendControl("c");
+
+    clearTimeout(this.probeTimer);
+    this.probeTimer = setTimeout(() => {
+      this.isProbing = false;
+      this.probeFailed = !TargetModel.isOnline(this.status.info);
       this.render();
     }, 5000);
   }
 }
 
-// Pick what Wake-on-LAN wakes: one of the target's cards, a device on the network, or a MAC.
-class WolView extends MenuPage {
+/**
+ * Wake-on-LAN target selector: chooses one of the target's reported NICs, a LAN device
+ * discovered by ARP scan, or a manually entered MAC address.
+ */
+export class WakeOnLanView extends MenuPage {
   open() {
     const wol = this.status.info.wol || {};
-    this.cards = Target.cards(this.status.info);
-    this.devices = [];
-    this.picked = wol.mac || this.cards.find((c) => c.kind === "wired")?.mac || this.cards[0]?.mac || "manual";
-    const buttons = wol.mac ? '<button class="btn primary" data-save>Save</button><button class="btn ghost danger" data-off>Turn off</button>' : '<button class="btn primary" data-save>Turn on</button>';
-    this.show("Wake-on-LAN", `<div class="scroll" id="wol">${this.targetList()}<div id="wol-devs"></div>${this.manualRow(wol.mac)}</div>
-      <p class="note" hidden></p><div class="foot">${buttons}</div>`, `<button class="btn icon ghost" data-scan aria-label="Scan">${I.refresh}</button>`);
-    const pop = $("pop");
-    pop.querySelector("[data-scan]").onclick = () => this.scan();
-    pop.querySelector("[data-save]").onclick = (e) => this.save(e.currentTarget);
-    pop.querySelector("[data-off]")?.addEventListener("click", (e) => this.turnOff(e.currentTarget));
-    $("wol").onclick = (e) => this.pick(e.target.closest("[data-mac]"));
-    this.mark();
-    this.scan();
+    this.cards = TargetModel.parseCards(this.status.info);
+    this.selectedMac =
+      wol.mac ||
+      this.cards.find((card) => card.kind === "wired")?.mac ||
+      this.cards[0]?.mac ||
+      "manual";
+
+    const footerButtons = wol.mac
+      ? '<button class="btn primary" data-save>Save</button><button class="btn ghost danger" data-off>Turn off</button>'
+      : '<button class="btn primary" data-save>Turn on</button>';
+
+    this.show(
+      "Wake-on-LAN",
+      `<div class="scroll" id="wol">
+         ${this.renderTargetCards()}
+         <div id="wol-devs"></div>
+         ${this.renderManualOption(wol.mac)}
+       </div>
+       <p class="note" hidden></p>
+       <div class="foot">${footerButtons}</div>`,
+      `<button class="btn icon ghost" data-scan aria-label="Scan">${ICONS.refresh}</button>`,
+    );
+
+    const popover = byId("pop");
+    popover.querySelector("[data-scan]").onclick = () => this.scanLan();
+    popover.querySelector("[data-save]").onclick = (event) => this.save(event.currentTarget);
+    popover
+      .querySelector("[data-off]")
+      ?.addEventListener("click", (event) => this.turnOff(event.currentTarget));
+    byId("wol").onclick = (event) => this.selectItem(event.target.closest("[data-mac]"));
+
+    this.updateSelectionHighlight();
+    this.scanLan();
   }
 
-  targetList() {
-    if (!this.cards.length) return "";
-    const kind = { wired: [I.wired, "Wired", ""], wifi: [wifi(-50), "Wi-Fi", " · from sleep only"] };
-    return `<div class="label">${esc(Target.name(this.status.info))}</div><div class="pick">${this.cards
-      .map((c) => this.option(c.mac, ...kind[c.kind].slice(0, 2), c.mac + kind[c.kind][2], kind[c.kind][1]))
-      .join("")}</div>`;
-  }
-
-  option(mac, icon, name, sub, label) {
-    return `<div class="item" data-mac="${esc(mac)}" data-label="${esc(label)}"><div class="row" tabindex="0" role="radio">${icon}<span class="txt"><b>${esc(name)}</b><span class="m">${esc(sub)}</span></span><span class="radio"></span></div></div>`;
-  }
-
-  manualRow(mac) {
-    const known = !mac || this.cards.some((c) => c.mac === mac);
-    if (!known) this.picked = "manual";
-    return `<div class="pick"><div class="item" data-mac="manual"><div class="row" tabindex="0" role="radio">${I.plus}<span class="txt"><b>Enter a MAC address</b></span><span class="radio"></span></div>
-      <div class="inrow"><label class="input"><input id="wol-mac" class="mono" value="${known ? "" : esc(mac)}" placeholder="aa:bb:cc:dd:ee:ff" aria-label="MAC address" spellcheck="false" autocomplete="off"></label></div></div></div>`;
-  }
-
-  // Devices from the board's ARP sweep, without the target's own cards.
-  drawDevices(res) {
-    const el = $("wol-devs");
-    if (!el) return;
-    const mine = new Set(this.cards.map((c) => c.mac));
-    const list = res.devices.filter((d) => !mine.has(d.mac));
-    const rows = list.map((d) => (d.ip === res.gateway ? this.option(d.mac, I.device, "Router", `${d.ip} · ${d.mac}`, "Router") : this.option(d.mac, I.device, d.ip, d.mac, d.ip)));
-    const busy = res.scanning ? `<div class="item"><div class="row dim"><span class="spin"></span><span class="name">Scanning</span></div></div>` : "";
-    el.innerHTML = rows.length || busy ? `<div class="label">On ${esc(this.status.info.ssid || "this network")}</div><div class="pick">${rows.join("")}${busy}</div>` : "";
-    this.mark();
-  }
-
-  async scan() {
-    const btn = $("pop").querySelector("[data-scan]");
-    if (!btn || btn.classList.contains("busy")) return;
-    btn.classList.add("busy");
-    let res = await getJson("/api/devices?fresh=1");
-    for (let i = 0; this.shown && res?.scanning && i < 40; i++) {
-      this.drawDevices(res);
-      await sleep(1000);
-      res = await getJson("/api/devices");
+  renderTargetCards() {
+    if (this.cards.length === 0) {
+      return "";
     }
-    if (this.shown && res) this.drawDevices(res);
-    btn.classList.remove("busy");
+
+    const cardMeta = {
+      wired: { icon: ICONS.wired, title: "Wired", suffix: "" },
+      wifi: { icon: renderWifiIcon(-50), title: "Wi-Fi", suffix: " · from sleep only" },
+    };
+
+    const rows = this.cards
+      .map((card) => {
+        const meta = cardMeta[card.kind];
+        return this.renderOptionRow(
+          card.mac,
+          meta.icon,
+          meta.title,
+          card.mac + meta.suffix,
+          meta.title,
+        );
+      })
+      .join("");
+
+    return `<div class="label">${escapeHtml(TargetModel.displayName(this.status.info))}</div><div class="pick">${rows}</div>`;
   }
 
-  pick(item) {
-    if (!item) return;
-    this.picked = item.dataset.mac;
-    this.mark();
-    if (this.picked === "manual") $("wol-mac").focus();
+  renderOptionRow(mac, iconHtml, title, subtitle, label) {
+    return `
+      <div class="item" data-mac="${escapeHtml(mac)}" data-label="${escapeHtml(label)}">
+        <div class="row" tabindex="0" role="radio">
+          ${iconHtml}
+          <span class="txt"><b>${escapeHtml(title)}</b><span class="m">${escapeHtml(subtitle)}</span></span>
+          <span class="radio"></span>
+        </div>
+      </div>`;
   }
 
-  mark() {
-    $("pop").querySelectorAll("[data-mac]").forEach((el) => el.classList.toggle("picked", el.dataset.mac === this.picked));
-    $("pop").querySelector('[data-mac="manual"] .inrow').hidden = this.picked !== "manual";
+  renderManualOption(savedMac) {
+    const isKnownCard = !savedMac || this.cards.some((card) => card.mac === savedMac);
+    if (!isKnownCard) {
+      this.selectedMac = "manual";
+    }
+
+    return `
+      <div class="pick">
+        <div class="item" data-mac="manual">
+          <div class="row" tabindex="0" role="radio">
+            ${ICONS.plus}
+            <span class="txt"><b>Enter a MAC address</b></span>
+            <span class="radio"></span>
+          </div>
+          <div class="inrow">
+            <label class="input">
+              <input id="wol-mac" class="mono" value="${isKnownCard ? "" : escapeHtml(savedMac)}" placeholder="aa:bb:cc:dd:ee:ff" aria-label="MAC address" spellcheck="false" autocomplete="off">
+            </label>
+          </div>
+        </div>
+      </div>`;
   }
 
-  async save(btn) {
-    const manual = this.picked === "manual";
-    const mac = manual ? $("wol-mac").value.trim() : this.picked;
-    const label = manual ? "MAC" : $("pop").querySelector(`[data-mac="${this.picked}"]`)?.dataset.label || "";
-    if (!mac) return this.note("Enter a MAC address", true);
-    const res = await this.withBusy(btn, "Saving", () => post("/api/wol", { mac, label })).catch(() => ({ error: "Could not reach termlet" }));
-    if (res.status !== 200) return this.note(esc(res.error || "Could not save"), true);
+  renderDiscoveredDevices(result) {
+    const container = byId("wol-devs");
+    if (!container) {
+      return;
+    }
+
+    const targetMacs = new Set(this.cards.map((card) => card.mac));
+    const otherDevices = result.devices.filter((device) => !targetMacs.has(device.mac));
+    const rows = otherDevices.map((device) =>
+      device.ip === result.gateway
+        ? this.renderOptionRow(device.mac, ICONS.device, "Router", `${device.ip} · ${device.mac}`, "Router")
+        : this.renderOptionRow(device.mac, ICONS.device, device.ip, device.mac, device.ip),
+    );
+
+    const scanningRow = result.scanning
+      ? '<div class="item"><div class="row dim"><span class="spin"></span><span class="name">Scanning</span></div></div>'
+      : "";
+
+    container.innerHTML =
+      rows.length > 0 || scanningRow
+        ? `<div class="label">On ${escapeHtml(this.status.info.ssid || "this network")}</div><div class="pick">${rows.join("")}${scanningRow}</div>`
+        : "";
+    this.updateSelectionHighlight();
+  }
+
+  async scanLan() {
+    const scanButton = byId("pop").querySelector("[data-scan]");
+    if (!scanButton || scanButton.classList.contains("busy")) {
+      return;
+    }
+
+    scanButton.classList.add("busy");
+    let result = await BoardApi.fetchLanDevices(true);
+    for (let attempt = 0; this.isVisible && result?.scanning && attempt < 40; attempt++) {
+      this.renderDiscoveredDevices(result);
+      await sleep(1000);
+      result = await BoardApi.fetchLanDevices(false);
+    }
+
+    if (this.isVisible && result) {
+      this.renderDiscoveredDevices(result);
+    }
+    scanButton.classList.remove("busy");
+  }
+
+  selectItem(item) {
+    if (!item) {
+      return;
+    }
+    this.selectedMac = item.dataset.mac;
+    this.updateSelectionHighlight();
+    if (this.selectedMac === "manual") {
+      byId("wol-mac").focus();
+    }
+  }
+
+  updateSelectionHighlight() {
+    const popover = byId("pop");
+    popover
+      .querySelectorAll("[data-mac]")
+      .forEach((item) => item.classList.toggle("picked", item.dataset.mac === this.selectedMac));
+    popover.querySelector('[data-mac="manual"] .inrow').hidden = this.selectedMac !== "manual";
+  }
+
+  async save(button) {
+    const isManual = this.selectedMac === "manual";
+    const mac = isManual ? byId("wol-mac").value.trim() : this.selectedMac;
+    const label = isManual
+      ? "MAC"
+      : byId("pop").querySelector(`[data-mac="${this.selectedMac}"]`)?.dataset.label || "";
+
+    if (!mac) {
+      this.setNote("Enter a MAC address", true);
+      return;
+    }
+
+    const result = await this.withBusy(button, "Saving", () =>
+      BoardApi.saveWakeOnLan(mac, label),
+    ).catch(() => ({ error: "Could not reach termlet" }));
+
+    if (result.status !== 200) {
+      this.setNote(escapeHtml(result.error || "Could not save"), true);
+      return;
+    }
+
     this.status.info.wol = { mac: mac.toLowerCase(), label };
-    if (this.shown) this.status.showDetails();
+    if (this.isVisible) {
+      this.status.showDetails();
+    }
   }
 
-  async turnOff(btn) {
-    const res = await this.withBusy(btn, "Turning off", () => post("/api/wol", { mac: "" })).catch(() => ({}));
-    if (res.status !== 200) return this.note("Could not turn it off", true);
+  async turnOff(button) {
+    const result = await this.withBusy(button, "Turning off", () =>
+      BoardApi.saveWakeOnLan(""),
+    ).catch(() => ({}));
+
+    if (result.status !== 200) {
+      this.setNote("Could not turn it off", true);
+      return;
+    }
+
     this.status.info.wol = { mac: "", label: "" };
-    if (this.shown) this.status.showDetails();
+    if (this.isVisible) {
+      this.status.showDetails();
+    }
   }
 }
-
-const tile = (icon) => `<span class="tile-ico">${icon}</span>`;
-const getJson = (path) => fetch(path).then((r) => (r.ok ? r.json() : null)).catch(() => null);

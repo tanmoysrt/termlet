@@ -1,61 +1,146 @@
-// The console: the terminal, its WebSocket, and the status chip with its menu.
-const $ = (id) => document.getElementById(id);
-const encoder = new TextEncoder();
-const KEYS = { esc: "\x1b", tab: "\t", "ctrl-c": "\x03", "ctrl-d": "\x04", up: "\x1b[A", down: "\x1b[B", right: "\x1b[C", left: "\x1b[D" };
+import { BoardApi } from "./api.js";
+import {
+  AccountClient,
+  ChangePasswordView,
+  PasskeysView,
+  WifiChangeView,
+} from "./menus.js";
+import { TargetModel, TargetOfflineCard, WakeOnLanView } from "./target.js";
+import {
+  ICONS,
+  copyText,
+  escapeHtml,
+  renderKeyValueRow,
+  renderMenuRow,
+  renderWifiIcon,
+} from "./ui.js";
 
-class Console {
+const byId = (id) => document.getElementById(id);
+const textEncoder = new TextEncoder();
+
+const TOUCH_KEY_SEQUENCES = Object.freeze({
+  esc: "\x1b",
+  tab: "\t",
+  "ctrl-c": "\x03",
+  "ctrl-d": "\x04",
+  up: "\x1b[A",
+  down: "\x1b[B",
+  right: "\x1b[C",
+  left: "\x1b[D",
+});
+
+const SUB_VIEWS = {
+  change: WifiChangeView,
+  passkeys: PasskeysView,
+  password: ChangePasswordView,
+  wol: WakeOnLanView,
+};
+
+let toastTimer = null;
+
+function showToast(text, isError = false) {
+  const toastEl = byId("toast");
+  toastEl.innerHTML = `${isError ? ICONS.close : ICONS.check}${escapeHtml(text)}`;
+  toastEl.classList.toggle("bad", isError);
+  toastEl.hidden = false;
+
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toastEl.hidden = true;
+  }, 1400);
+}
+
+function formatUptime(totalSeconds) {
+  const days = Math.floor(totalSeconds / 86400);
+  const hours = Math.floor((totalSeconds % 86400) / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+
+  if (days > 0) return `${days}d ${hours}h`;
+  if (hours > 0) return `${hours}h ${minutes}m`;
+  return minutes > 0 ? `${minutes}m` : `${totalSeconds}s`;
+}
+
+/**
+ * Owns the xterm.js instance, the terminal WebSocket connection, and the mobile shortcut bar.
+ */
+class TerminalConsole {
   constructor() {
-    const phone = matchMedia("(max-width: 640px)").matches;
-    this.term = new Terminal({
+    const isNarrowScreen = matchMedia("(max-width: 640px)").matches;
+    this.term = new window.Terminal({
       cursorBlink: true,
-      fontSize: phone ? 12 : 14,
+      fontSize: isNarrowScreen ? 12 : 14,
       fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--mono"),
       scrollback: 5000,
-      theme: { background: getComputedStyle(document.body).backgroundColor, selectionBackground: "rgba(255,255,255,.22)" },
+      theme: {
+        background: getComputedStyle(document.body).backgroundColor,
+        selectionBackground: "rgba(255,255,255,.22)",
+      },
     });
-    this.fit = new FitAddon.FitAddon();
-    this.term.loadAddon(this.fit);
-    this.term.open($("term"));
-    this.fit.fit();
+
+    this.fitAddon = new window.FitAddon.FitAddon();
+    this.term.loadAddon(this.fitAddon);
+    this.term.open(byId("term"));
+    this.fitAddon.fit();
     this.term.focus();
-    this.ctrl = false;
-    this.status = new Status(this);
-    this.bindTerminal();
-    this.bindKeys();
-    addEventListener("resize", () => this.fit.fit());
+
+    this.ctrlSticky = false;
+    this.socket = null;
+    this.status = new StatusController(this);
+
+    this.bindTerminalEvents();
+    this.bindTouchBar();
+    addEventListener("resize", () => this.fitAddon.fit());
   }
 
   connect() {
-    // On the LAN the board serves the terminal on port 81. Through the HTTPS relay it is /ws on the same host.
-    const url = location.protocol === "https:" ? `wss://${location.host}/ws` : `ws://${location.hostname}:81/`;
-    this.ws = new WebSocket(url);
-    this.ws.binaryType = "arraybuffer";
-    this.ws.onopen = () => {
+    // Home mode serves the terminal WebSocket on port 81; Anywhere mode proxies it over /ws.
+    const socketUrl =
+      location.protocol === "https:"
+        ? `wss://${location.host}/ws`
+        : `ws://${location.hostname}:81/`;
+
+    this.socket = new WebSocket(socketUrl);
+    this.socket.binaryType = "arraybuffer";
+
+    this.socket.onopen = () => {
       this.term.reset();
-      this.sendSize();
-      this.status.online();
+      this.sendTerminalSize();
+      this.status.markOnline();
     };
-    this.ws.onmessage = (e) => (typeof e.data === "string" ? this.status.message(JSON.parse(e.data)) : this.term.write(new Uint8Array(e.data)));
-    // The socket is refused without a session: then go sign in.
-    this.ws.onclose = async () => {
-      this.status.offline();
-      const auth = await Net.auth().catch(() => null);
-      if (auth && !auth.session) return location.replace("/");
+
+    this.socket.onmessage = (event) => {
+      if (typeof event.data === "string") {
+        this.status.handleStatusMessage(JSON.parse(event.data));
+      } else {
+        this.term.write(new Uint8Array(event.data));
+      }
+    };
+
+    this.socket.onclose = async () => {
+      this.status.markOffline();
+      const authState = await BoardApi.fetchAuthState().catch(() => null);
+      if (authState && !authState.session) {
+        location.replace("/");
+        return;
+      }
       setTimeout(() => this.connect(), 2000);
     };
   }
 
-  send(text) {
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(encoder.encode(text));
+  sendInput(text) {
+    if (this.socket?.readyState === WebSocket.OPEN) {
+      this.socket.send(textEncoder.encode(text));
+    }
   }
 
-  control(text) {
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(text);
+  sendControl(command) {
+    if (this.socket?.readyState === WebSocket.OPEN) {
+      this.socket.send(command);
+    }
   }
 
-  // The target bridge turns this into the pty size.
-  sendSize() {
-    this.send(`\x1b_termlet;resize;${this.term.rows};${this.term.cols}\x1b\\`);
+  sendTerminalSize() {
+    this.sendInput(`\x1b_termlet;resize;${this.term.rows};${this.term.cols}\x1b\\`);
   }
 
   clear() {
@@ -63,241 +148,390 @@ class Console {
     this.term.focus();
   }
 
-  bindTerminal() {
-    this.term.onResize(() => this.sendSize());
-    this.term.onData((data) => this.send(this.applyCtrl(data)));
-    // Ctrl+Shift+V: let the browser paste, xterm sends the pasted text.
-    this.term.attachCustomKeyEventHandler((e) => !(e.ctrlKey && e.shiftKey && e.code === "KeyV"));
-    // Copy on select, like ttyd.
-    $("term").addEventListener("mouseup", () => {
-      if (!this.term.hasSelection()) return;
-      if (copyText(this.term.getSelection())) toast("Copied");
+  bindTerminalEvents() {
+    this.term.onResize(() => this.sendTerminalSize());
+    this.term.onData((data) => this.sendInput(this.applyStickyCtrl(data)));
+    // Allow Ctrl+Shift+V to reach the browser's native paste handler.
+    this.term.attachCustomKeyEventHandler((event) => !(event.ctrlKey && event.shiftKey && event.code === "KeyV"));
+
+    byId("term").addEventListener("mouseup", () => {
+      if (!this.term.hasSelection()) {
+        return;
+      }
+      if (copyText(this.term.getSelection())) {
+        showToast("Copied");
+      }
       this.term.focus();
     });
   }
 
-  applyCtrl(data) {
-    if (!this.ctrl || data.length !== 1 || !/[a-z@\[\\\]^_]/i.test(data)) return data;
-    this.setCtrl(false);
+  applyStickyCtrl(data) {
+    if (!this.ctrlSticky || data.length !== 1 || !/[a-z@\[\\\]^_]/i.test(data)) {
+      return data;
+    }
+    this.setStickyCtrl(false);
     return String.fromCharCode(data.toUpperCase().charCodeAt(0) & 0x1f);
   }
 
-  setCtrl(on) {
-    this.ctrl = on;
-    document.querySelector('[data-key="ctrl"]').classList.toggle("on", on);
+  setStickyCtrl(enabled) {
+    this.ctrlSticky = enabled;
+    document.querySelector('[data-key="ctrl"]').classList.toggle("on", enabled);
   }
 
-  // pointerdown + preventDefault keeps focus (and the phone keyboard) on the terminal.
-  bindKeys() {
-    $("keys").addEventListener("pointerdown", (e) => {
-      const key = e.target.closest("button");
-      if (!key) return;
-      e.preventDefault();
-      if (key.dataset.key === "ctrl") this.setCtrl(!this.ctrl);
-      else this.send(KEYS[key.dataset.key]);
+  bindTouchBar() {
+    // pointerdown + preventDefault keeps focus (and the mobile keyboard) on the terminal.
+    byId("keys").addEventListener("pointerdown", (event) => {
+      const button = event.target.closest("button");
+      if (!button) {
+        return;
+      }
+      event.preventDefault();
+      if (button.dataset.key === "ctrl") {
+        this.setStickyCtrl(!this.ctrlSticky);
+      } else {
+        this.sendInput(TOUCH_KEY_SEQUENCES[button.dataset.key]);
+      }
       this.term.focus();
     });
   }
 }
 
-// Three chips: the network one (facts, change network, clear screen), the target one (target.js)
-// and the account one (sign-in setting, sign out), plus latency pings over the WebSocket. menu is
-// the chip that is open; view is null (closed), "details" (its menu, redrawn on each ping) or
-// "sub" (a page from account.js or target.js). sure is the action that asks for a second tap.
-class Status {
-  constructor(con) {
-    this.con = con;
+/**
+ * Manages the top-right status chips (Network, Target, Account), latency pings, and popover menus.
+ */
+class StatusController {
+  constructor(terminalConsole) {
+    this.console = terminalConsole;
+    this.isOnline = false;
     this.info = null;
-    this.rtts = [];
-    this.sent = new Map();
-    this.seq = 0;
+    this.rttsMs = [];
+    this.pendingPings = new Map();
+    this.pingSequence = 0;
+
     this.view = null;
-    this.menu = "net";
+    this.openMenu = "net";
+    this.activePage = null;
+    this.pendingConfirm = null;
+    this.isSigningOutAll = false;
     this.passkeys = null;
-    $("chip").onclick = () => this.toggle("net");
-    $("acct").onclick = () => this.toggle("account");
-    $("tgt").onclick = () => this.toggle("target");
-    this.card = new TargetCard(this);
-    $("pop").addEventListener("click", (e) => this.click(e));
-    document.addEventListener("pointerdown", (e) => this.view && !$("anchor").contains(e.target) && this.close());
-    document.addEventListener("keydown", (e) => e.key === "Escape" && this.view && this.close());
-    setInterval(() => this.ping(), 2000);
+
+    this.offlineCard = new TargetOfflineCard(this, showToast);
+
+    byId("chip").onclick = () => this.toggleMenu("net");
+    byId("acct").onclick = () => this.toggleMenu("account");
+    byId("tgt").onclick = () => this.toggleMenu("target");
+
+    byId("pop").addEventListener("click", (event) => this.handlePopoverClick(event));
+    byId("pop").addEventListener("keydown", (event) => {
+      if ((event.key === "Enter" || event.key === " ") && event.target.matches("[data-act]")) {
+        event.preventDefault();
+        this.handlePopoverClick(event);
+      }
+    });
+
+    document.addEventListener("pointerdown", (event) => {
+      if (this.view && !byId("anchor").contains(event.target)) {
+        this.close();
+      }
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && this.view) {
+        this.close();
+      }
+    });
+
+    setInterval(() => this.sendPing(), 2000);
     this.render();
   }
 
-  online() {
-    this.up = true;
-    this.rtts = [];
+  markOnline() {
+    this.isOnline = true;
+    this.rttsMs = [];
     this.render();
   }
 
-  offline() {
-    this.up = false;
-    this.sent.clear();
+  markOffline() {
+    this.isOnline = false;
+    this.pendingPings.clear();
     this.render();
   }
 
-  ping() {
-    if (!this.up) return;
-    const n = ++this.seq;
-    this.sent.set(n, performance.now());
-    this.con.control(`p${n}`);
-  }
-
-  message(info) {
-    const start = this.sent.get(info.n);
-    if (start) {
-      this.sent.delete(info.n);
-      this.rtts = [...this.rtts, Math.round(performance.now() - start)].slice(-30);
+  sendPing() {
+    if (!this.isOnline) {
+      return;
     }
-    if (!this.info) Account.init(info.mode);
+    this.pingSequence += 1;
+    this.pendingPings.set(this.pingSequence, performance.now());
+    this.console.sendControl(`p${this.pingSequence}`);
+  }
+
+  handleStatusMessage(info) {
+    const sentAt = this.pendingPings.get(info.n);
+    if (sentAt !== undefined) {
+      this.pendingPings.delete(info.n);
+      this.rttsMs = [...this.rttsMs, Math.round(performance.now() - sentAt)].slice(-30);
+    }
+
+    if (!this.info) {
+      AccountClient.init(info.mode);
+    }
     this.info = info;
-    if (info.act) this.acted(info);
+    if (info.act) {
+      this.handleActionFeedback(info);
+    }
     this.render();
   }
 
-  // The board's answer to a target action.
-  acted(info) {
-    const done = { r: "Restarting", o: "Powering off", w: "Wake sent" }[info.act];
-    if (!done) return;
-    if (!info.ok) return toast(info.act === "w" ? "Could not send the wake packet" : `${Target.name(info)} isn't connected`, true);
-    toast(done);
-    if (this.menu === "target" && this.view === "details") this.close();
+  handleActionFeedback(info) {
+    const successMessages = { r: "Restarting", o: "Powering off", w: "Wake sent" };
+    const message = successMessages[info.act];
+    if (!message) {
+      return;
+    }
+
+    if (!info.ok) {
+      const errorMessage =
+        info.act === "w"
+          ? "Could not send the wake packet"
+          : `${TargetModel.displayName(info)} isn't connected`;
+      showToast(errorMessage, true);
+      return;
+    }
+
+    showToast(message);
+    if (this.openMenu === "target" && this.view === "details") {
+      this.close();
+    }
   }
 
-  latency() {
-    const last = this.rtts.slice(-3).sort((a, b) => a - b);
-    return last.length ? last[Math.floor(last.length / 2)] : null;
+  medianLatencyMs() {
+    const recent = this.rttsMs.slice(-3).sort((left, right) => left - right);
+    return recent.length > 0 ? recent[Math.floor(recent.length / 2)] : null;
   }
 
-  // The relay adds a round trip through Cloudflare, so it gets a higher bar.
-  slow() {
-    return this.latency() > (Account.anywhere ? 400 : 150);
+  isLatencyHigh() {
+    const thresholdMs = AccountClient.isAnywhere ? 400 : 150;
+    const current = this.medianLatencyMs();
+    return current !== null && current > thresholdMs;
   }
 
   render() {
-    document.body.classList.toggle("off", !this.up);
-    $("chip").classList.toggle("on", !!this.view && this.menu === "net");
-    $("acct").classList.toggle("on", !!this.view && this.menu === "account");
-    $("tgt").classList.toggle("on", !!this.view && this.menu === "target");
-    $("acct").hidden = !this.info;
-    $("tgt").hidden = !this.info || Target.of(this.info).seen < 0;
-    $("pop").classList.toggle("small", this.menu === "account" && this.view === "details");
-    $("chip").innerHTML = this.chip();
-    if (this.view === "details") $("pop").innerHTML = { net: () => this.details(), account: () => this.account(), target: () => Target.menu(this) }[this.menu]();
-    this.card.render();
+    document.body.classList.toggle("off", !this.isOnline);
+    byId("chip").classList.toggle("on", Boolean(this.view) && this.openMenu === "net");
+    byId("acct").classList.toggle("on", Boolean(this.view) && this.openMenu === "account");
+    byId("tgt").classList.toggle("on", Boolean(this.view) && this.openMenu === "target");
+
+    byId("acct").hidden = !this.info;
+    byId("tgt").hidden = !this.info || TargetModel.of(this.info).seen < 0;
+    byId("pop").classList.toggle("small", this.openMenu === "account" && this.view === "details");
+    byId("chip").innerHTML = this.renderNetworkChip();
+
+    if (this.view === "details") {
+      const renderers = {
+        net: () => this.renderNetworkMenu(),
+        account: () => this.renderAccountMenu(),
+        target: () => TargetModel.renderMenu(this),
+      };
+      byId("pop").innerHTML = renderers[this.openMenu]();
+    }
+
+    this.offlineCard.render();
   }
 
-  chip() {
-    if (!this.up) return `<span class="spin"></span><span class="lbl">${this.info ? "Reconnecting" : "Connecting"}</span>`;
-    const label = this.slow() ? `Slow · ${this.latency()} ms` : esc(this.info?.ssid || "termlet");
-    return `<span class="dot ${this.slow() ? "warn" : ""}"></span><span class="lbl">${label}</span>`;
+  renderNetworkChip() {
+    if (!this.isOnline) {
+      const text = this.info ? "Reconnecting" : "Connecting";
+      return `<span class="spin"></span><span class="lbl">${text}</span>`;
+    }
+
+    const slow = this.isLatencyHigh();
+    const label = slow ? `Slow · ${this.medianLatencyMs()} ms` : escapeHtml(this.info?.ssid || "termlet");
+    return `<span class="dot ${slow ? "warn" : ""}"></span><span class="lbl">${label}</span>`;
   }
 
-  details() {
-    const i = this.info || {};
-    const lat = this.latency();
-    const warn = this.slow() ? "warn" : "";
-    const latency = lat == null ? "" : `${this.spark(warn)}<span class="${warn}">${lat} ms</span>`;
-    const where = Account.anywhere ? kvRow("Address", `<span class="trunc">${esc(i.host || "")}</span>`, i.host && `https://${i.host}`) : kvRow("Address", esc(i.host || ""), i.host) + kvRow("IP", esc(i.ip || ""), i.ip);
-    return `<div class="pop-head">${wifi(i.rssi ?? -100)}<span class="grow">${esc(i.ssid || "")}</span><span class="muted">${this.up ? `${i.rssi} dBm` : ""}</span></div>
-      <div class="group kv">${kvRow("Latency", latency)}${where}${kvRow("Uptime", i.up == null ? "" : uptime(i.up))}</div>
-      <div class="group menu">${menuRow("change", I.swap, "Change network", I.chev)}${menuRow("clear", I.trash, "Clear screen")}</div>`;
+  renderNetworkMenu() {
+    const info = this.info || {};
+    const latencyMs = this.medianLatencyMs();
+    const warnClass = this.isLatencyHigh() ? "warn" : "";
+    const latencyHtml =
+      latencyMs === null
+        ? ""
+        : `${this.renderLatencySparkline(warnClass)}<span class="${warnClass}">${latencyMs} ms</span>`;
+
+    const addressRows = AccountClient.isAnywhere
+      ? renderKeyValueRow(
+          "Address",
+          `<span class="trunc">${escapeHtml(info.host || "")}</span>`,
+          info.host ? `https://${info.host}` : "",
+        )
+      : renderKeyValueRow("Address", escapeHtml(info.host || ""), info.host || "") +
+        renderKeyValueRow("IP", escapeHtml(info.ip || ""), info.ip || "");
+
+    return `
+      <div class="pop-head">
+        ${renderWifiIcon(info.rssi ?? -100)}
+        <span class="grow">${escapeHtml(info.ssid || "")}</span>
+        <span class="muted">${this.isOnline ? `${info.rssi} dBm` : ""}</span>
+      </div>
+      <div class="group kv">
+        ${renderKeyValueRow("Latency", latencyHtml)}
+        ${addressRows}
+        ${renderKeyValueRow("Uptime", info.up == null ? "" : formatUptime(info.up))}
+      </div>
+      <div class="group menu">
+        ${renderMenuRow("change", ICONS.swap, "Change network", ICONS.chevron)}
+        ${renderMenuRow("clear", ICONS.trash, "Clear screen")}
+      </div>`;
   }
 
-  // The sign-in setting of the mode, then sign out. Sign out everywhere asks with a second tap.
-  account() {
-    const keys = this.passkeys ? `<span class="end">${this.passkeys.length}<span class="lane">${I.chev}</span></span>` : `<span class="lane">${I.chev}</span>`;
-    const signIn = Account.anywhere
-      ? `<div class="item"><div class="row" data-act="passkeys" tabindex="0" role="button">${I.finger}<span class="name">Passkeys</span>${keys}</div></div>`
-      : menuRow("password", I.lock, "Change password", I.chev);
-    const everywhere = this.sure !== "everywhere"
-      ? menuRow("everywhere", I.out, "Sign out everywhere")
-      : `<div class="item"><div class="row danger" data-act="everywhere" tabindex="0" role="button">${this.leaving ? '<span class="spin"></span>' : I.out}<span class="name">${this.leaving ? "Signing out" : "Tap again to sign out every browser"}</span></div></div>`;
-    return `<div class="menu">${signIn}</div><div class="group menu">${menuRow("logout", I.out, "Sign out")}${everywhere}</div>`;
+  renderAccountMenu() {
+    const passkeyCountBadge = this.passkeys
+      ? `<span class="end">${this.passkeys.length}<span class="lane">${ICONS.chevron}</span></span>`
+      : `<span class="lane">${ICONS.chevron}</span>`;
+
+    const credentialRow = AccountClient.isAnywhere
+      ? `<div class="item"><div class="row" data-act="passkeys" tabindex="0" role="button">${ICONS.fingerprint}<span class="name">Passkeys</span>${passkeyCountBadge}</div></div>`
+      : renderMenuRow("password", ICONS.lock, "Change password", ICONS.chevron);
+
+    const signOutAllRow =
+      this.pendingConfirm !== "everywhere"
+        ? renderMenuRow("everywhere", ICONS.signOut, "Sign out everywhere")
+        : `<div class="item">
+             <div class="row danger" data-act="everywhere" tabindex="0" role="button">
+               ${this.isSigningOutAll ? '<span class="spin"></span>' : ICONS.signOut}
+               <span class="name">${this.isSigningOutAll ? "Signing out" : "Tap again to sign out every browser"}</span>
+             </div>
+           </div>`;
+
+    return `
+      <div class="menu">${credentialRow}</div>
+      <div class="group menu">
+        ${renderMenuRow("logout", ICONS.signOut, "Sign out")}
+        ${signOutAllRow}
+      </div>`;
   }
 
-  spark(cls) {
-    const v = this.rtts, w = 48, h = 12, max = Math.max(...v, 60);
-    if (v.length < 2) return "";
-    const pts = v.map((y, i) => `${((i * w) / (v.length - 1)).toFixed(1)},${(h - (Math.min(y, max) / max) * h).toFixed(1)}`);
-    return `<svg class="spark ${cls}" viewBox="0 0 ${w} ${h}"><polyline points="${pts.join(" ")}"/></svg>`;
+  renderLatencySparkline(warnClass) {
+    if (this.rttsMs.length < 2) {
+      return "";
+    }
+
+    const width = 48;
+    const height = 12;
+    const scaleMax = Math.max(...this.rttsMs, 60);
+    const points = this.rttsMs.map((value, index) => {
+      const x = ((index * width) / (this.rttsMs.length - 1)).toFixed(1);
+      const y = (height - (Math.min(value, scaleMax) / scaleMax) * height).toFixed(1);
+      return `${x},${y}`;
+    });
+
+    return `<svg class="spark ${warnClass}" viewBox="0 0 ${width} ${height}"><polyline points="${points.join(" ")}"/></svg>`;
   }
 
-  toggle(menu) {
-    if (this.view && this.menu === menu) return this.close();
-    if (this.active?.blocked()) return;
-    this.menu = menu;
+  toggleMenu(menuName) {
+    if (this.view && this.openMenu === menuName) {
+      this.close();
+      return;
+    }
+    if (this.activePage?.isBlocked()) {
+      return;
+    }
+
+    this.openMenu = menuName;
     this.showDetails();
-    if (menu === "account" && Account.anywhere) Account.passkeys().then((list) => ((this.passkeys = list), this.render()));
+
+    if (menuName === "account" && AccountClient.isAnywhere) {
+      AccountClient.listPasskeys().then((list) => {
+        this.passkeys = list;
+        this.render();
+      });
+    }
   }
 
   showDetails() {
     this.view = "details";
-    this.active = null;
-    this.sure = null;
-    $("pop").hidden = false;
+    this.activePage = null;
+    this.pendingConfirm = null;
+    byId("pop").hidden = false;
     this.render();
   }
 
   close() {
-    if (this.leaving) return;
-    this.view = this.active = null;
-    $("pop").hidden = true;
+    if (this.isSigningOutAll) {
+      return;
+    }
+    this.view = null;
+    this.activePage = null;
+    byId("pop").hidden = true;
     this.render();
-    this.con.term.focus();
+    this.console.term.focus();
   }
 
-  click(e) {
-    const copyBtn = e.target.closest("[data-copy]");
-    if (copyBtn) return copyText(copyBtn.dataset.copy) && toast("Copied");
-    const act = e.target.closest("[data-act]")?.dataset.act;
-    if (this.view !== "details" || !act) return;
-    if (act === "clear") return this.close(), this.con.clear();
-    if (act === "logout") return Account.post("logout").finally(() => location.replace("/"));
-    if (act === "everywhere") return this.everywhere();
-    if (act === "restart" || act === "off") return this.confirm(act, () => this.con.control(act === "restart" ? "r" : "o"));
-    if (act === "wake") return this.con.control("w");
-    const View = { change: ChangeView, passkeys: PasskeysView, password: PasswordView, wol: WolView }[act];
-    if (View) new View(this).open();
+  handlePopoverClick(event) {
+    const copyButton = event.target.closest("[data-copy]");
+    if (copyButton) {
+      if (copyText(copyButton.dataset.copy)) {
+        showToast("Copied");
+      }
+      return;
+    }
+
+    const action = event.target.closest("[data-act]")?.dataset.act;
+    if (this.view !== "details" || !action) {
+      return;
+    }
+
+    if (action === "clear") {
+      this.close();
+      this.console.clear();
+      return;
+    }
+    if (action === "logout") {
+      AccountClient.post("logout").finally(() => location.replace("/"));
+      return;
+    }
+    if (action === "everywhere") {
+      this.signOutEverywhere();
+      return;
+    }
+    if (action === "restart" || action === "off") {
+      this.confirmTwice(action, () => this.console.sendControl(action === "restart" ? "r" : "o"));
+      return;
+    }
+    if (action === "wake") {
+      this.console.sendControl("w");
+      return;
+    }
+
+    const ViewClass = SUB_VIEWS[action];
+    if (ViewClass) {
+      new ViewClass(this).open();
+    }
   }
 
-  // The first tap asks, the second acts.
-  confirm(act, fn) {
-    if (this.sure !== act) return (this.sure = act), this.render();
-    this.sure = null;
-    fn();
-  }
-
-  everywhere() {
-    if (this.leaving) return;
-    this.confirm("everywhere", () => {
-      this.leaving = true;
-      this.sure = "everywhere";
+  confirmTwice(action, execute) {
+    if (this.pendingConfirm !== action) {
+      this.pendingConfirm = action;
       this.render();
-      Account.post("logout-all").finally(() => location.replace("/"));
+      return;
+    }
+    this.pendingConfirm = null;
+    execute();
+  }
+
+  signOutEverywhere() {
+    if (this.isSigningOutAll) {
+      return;
+    }
+    this.confirmTwice("everywhere", () => {
+      this.isSigningOutAll = true;
+      this.pendingConfirm = "everywhere";
+      this.render();
+      AccountClient.post("logout-all").finally(() => location.replace("/"));
     });
   }
 }
 
-const menuRow = (act, icon, label, end = "") =>
-  `<div class="item"><div class="row" data-act="${act}" tabindex="0" role="button">${icon}<span class="name">${label}</span><span class="lane">${end}</span></div></div>`;
-
-function uptime(s) {
-  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
-  if (d) return `${d}d ${h}h`;
-  if (h) return `${h}h ${m}m`;
-  return m ? `${m}m` : `${s}s`;
-}
-
-function toast(text, error = false) {
-  const el = $("toast");
-  el.innerHTML = `${error ? I.x : I.check}${esc(text)}`;
-  el.classList.toggle("bad", error);
-  el.hidden = false;
-  clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => (el.hidden = true), 1400);
-  return true;
-}
-
-addEventListener("DOMContentLoaded", () => new Console().connect());
+addEventListener("DOMContentLoaded", () => {
+  new TerminalConsole().connect();
+});
