@@ -1,0 +1,119 @@
+name: Build firmware and deploy Pages
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      force_rebuild:
+        description: Force rebuilding ESP8266 and ESP32 firmware binaries
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute firmware input hash
+        id: fw-hash
+        run: |
+          HASH=$(git ls-files -z termlet.ino sketch.yaml partitions.csv upload-fs.sh scripts/build-release.sh src data relay target | xargs -0 sha256sum | sha256sum | awk '{print $1}')
+          echo "hash=${HASH}" >> "$GITHUB_OUTPUT"
+          echo "Firmware input hash: ${HASH}"
+
+      - name: Restore cached firmware binaries
+        id: fw-cache
+        if: ${{ inputs.force_rebuild != true }}
+        uses: actions/cache@v4
+        with:
+          path: .tmp/release-firmware
+          key: termlet-fw-v1-${{ steps.fw-hash.outputs.hash }}
+
+      - name: Setup Node.js for Cloudflare Worker bundle
+        if: ${{ steps.fw-cache.outputs.cache-hit != 'true' }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: relay/package-lock.json
+
+      - name: Install relay bundler dependencies
+        if: ${{ steps.fw-cache.outputs.cache-hit != 'true' }}
+        run: npm ci --prefix relay
+
+      - name: Install arduino-cli
+        if: ${{ steps.fw-cache.outputs.cache-hit != 'true' }}
+        uses: arduino/setup-arduino-cli@v2
+        with:
+          version: 1.2.2
+
+      - name: Cache Arduino cores and libraries
+        if: ${{ steps.fw-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.arduino15
+            ~/Arduino/libraries
+          key: arduino-cores-esp8266-3.1.2-esp32-4.0.0-ws-2.7.2
+
+      - name: Install ESP8266, ESP32 cores and WebSockets library
+        if: ${{ steps.fw-cache.outputs.cache-hit != 'true' }}
+        run: |
+          arduino-cli config init --overwrite
+          arduino-cli config set board_manager.additional_urls \
+            https://arduino.esp8266.com/stable/package_esp8266com_index.json \
+            https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core list | grep -q 'esp8266:esp8266.*3\.1\.2' || arduino-cli core install esp8266:esp8266@3.1.2
+          arduino-cli core list | grep -q 'esp32:esp32.*4\.0\.0' || arduino-cli core install esp32:esp32@4.0.0
+          arduino-cli lib list | grep -q 'WebSockets.*2\.7\.2' || arduino-cli lib install "WebSockets@2.7.2"
+
+      - name: Build ESP8266 and ESP32 release binaries
+        if: ${{ steps.fw-cache.outputs.cache-hit != 'true' }}
+        run: ./scripts/build-release.sh .tmp/release-firmware
+
+      - name: Assemble Pages site
+        run: |
+          rm -rf .tmp/site
+          mkdir -p .tmp/site/firmware
+          cp -r web/. .tmp/site/
+          cp -r .tmp/release-firmware/. .tmp/site/firmware/
+          ls -la .tmp/site .tmp/site/firmware
+
+      - name: Setup Pages
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: .tmp/site
+
+  deploy:
+    if: ${{ github.event_name != 'pull_request' }}
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
