@@ -383,7 +383,7 @@ async function initFlasher(root) {
 
       await loader.writeFlash({
         fileArray,
-        flashSize: 'detect',
+        flashSize: 'keep',
         flashMode: 'keep',
         flashFreq: 'keep',
         eraseAll: erase,
