@@ -1,26 +1,62 @@
 #include "LanScanner.h"
-#include <WiFi.h>
 #include <WiFiUdp.h>
+#include <lwip/etharp.h>
+#include <lwip/netif.h>
+#include "../core/Platform.h"
+#if defined(ESP32)
 #include <esp_netif.h>
 #include <esp_netif_net_stack.h>
-#include <lwip/etharp.h>
+#include <lwip/priv/tcpip_priv.h>
+#endif
 
 void LanScanner::startScan() {
-  if (scanning_.exchange(true)) {
+  if (phase_ != Phase::Idle) {
     return;
   }
 
-  xTaskCreate(
-      [](void *context) {
-        static_cast<LanScanner *>(context)->runSweep();
-        vTaskDelete(nullptr);
-      },
-      "lan-scan", SCAN_TASK_STACK, this, 1, nullptr);
+  const uint32_t localIp = ntohl(static_cast<uint32_t>(WiFi.localIP()));
+  uint32_t subnetMask = ntohl(static_cast<uint32_t>(WiFi.subnetMask()));
+  if (localIp == 0 || !findStationNetif()) {
+    return;
+  }
+
+  if (~subnetMask > 255) {
+    subnetMask = 0xffffff00u;
+  }
+
+  const uint32_t networkBase = localIp & subnetMask;
+  nextHost_ = networkBase + 1;
+  lastHost_ = (networkBase | ~subnetMask) - 1;
+  devices_.clear();
+  phase_ = Phase::SendBatch;
 }
 
-std::vector<LanScanner::Device> LanScanner::foundDevices() {
-  std::lock_guard<std::mutex> guard(lock_);
-  return devices_;
+void LanScanner::loop() {
+  if (phase_ == Phase::Idle) {
+    return;
+  }
+
+  netif *staNetif = findStationNetif();
+  if (!staNetif) {
+    phase_ = Phase::Idle;
+    return;
+  }
+
+  if (phase_ == Phase::SendBatch) {
+    if (nextHost_ > lastHost_) {
+      phase_ = Phase::Idle;
+      return;
+    }
+    sendBatch(staNetif);
+    batchSentAtMs_ = millis();
+    phase_ = Phase::WaitBatch;
+    return;
+  }
+
+  if (millis() - batchSentAtMs_ >= ARP_WAIT_MS) {
+    collectEntries(staNetif);
+    phase_ = nextHost_ > lastHost_ ? Phase::Idle : Phase::SendBatch;
+  }
 }
 
 bool LanScanner::sendWakePacket(const String &macText) {
@@ -35,8 +71,10 @@ bool LanScanner::sendWakePacket(const String &macText) {
     memcpy(packet + 6 + repeat * 6, mac, 6);
   }
 
+  const uint32_t broadcast =
+      static_cast<uint32_t>(WiFi.localIP()) | ~static_cast<uint32_t>(WiFi.subnetMask());
   WiFiUDP udp;
-  const bool sent = udp.beginPacket(WiFi.broadcastIP(), 9) &&
+  const bool sent = udp.beginPacket(IPAddress(broadcast), 9) &&
                     udp.write(packet, sizeof(packet)) == sizeof(packet) &&
                     udp.endPacket();
   udp.stop();
@@ -60,7 +98,8 @@ bool LanScanner::parseMac(const String &macText, uint8_t out[6]) {
   }
 
   for (int index = 0; index < 6; index++) {
-    out[index] = static_cast<uint8_t>(strtoul(hexDigits.substring(index * 2, index * 2 + 2).c_str(), nullptr, 16));
+    out[index] = static_cast<uint8_t>(
+        strtoul(hexDigits.substring(index * 2, index * 2 + 2).c_str(), nullptr, 16));
   }
   return true;
 }
@@ -72,65 +111,98 @@ String LanScanner::formatMac(const uint8_t mac[6]) {
   return formatted;
 }
 
-void LanScanner::runSweep() {
-  auto *staNetif = static_cast<netif *>(
+netif *LanScanner::findStationNetif() {
+  const uint32_t localIp = static_cast<uint32_t>(WiFi.localIP());
+  if (localIp == 0) {
+    return nullptr;
+  }
+#if defined(ESP8266)
+  for (netif *iface = netif_list; iface != nullptr; iface = iface->next) {
+    if (iface->ip_addr.addr == localIp) {
+      return iface;
+    }
+  }
+  return nullptr;
+#else
+  return static_cast<netif *>(
       esp_netif_get_netif_impl(esp_netif_get_handle_from_ifkey("WIFI_STA_DEF")));
-  const uint32_t localIp = ntohl(static_cast<uint32_t>(WiFi.localIP()));
-  uint32_t subnetMask = ntohl(static_cast<uint32_t>(WiFi.subnetMask()));
-
-  if (staNetif && localIp != 0) {
-    // Clamp large subnets to our local /24 so the sweep finishes within ~15 seconds.
-    if (~subnetMask > 255) {
-      subnetMask = 0xffffff00;
-    }
-
-    const uint32_t networkBase = localIp & subnetMask;
-    const uint32_t lastHost = (networkBase | ~subnetMask) - 1;
-
-    {
-      std::lock_guard<std::mutex> guard(lock_);
-      devices_.clear();
-    }
-
-    for (uint32_t host = networkBase + 1; host <= lastHost; host += ARP_BATCH_SIZE) {
-      const uint8_t batchCount = static_cast<uint8_t>(min<uint32_t>(ARP_BATCH_SIZE, lastHost - host + 1));
-      ArpCallContext call{{}, this, staNetif, host, batchCount};
-      tcpip_api_call(sendArpBatch, &call.base);
-      delay(ARP_WAIT_MS);
-      tcpip_api_call(collectArpEntries, &call.base);
-    }
-  }
-
-  scanning_ = false;
+#endif
 }
 
-err_t LanScanner::sendArpBatch(tcpip_api_call_data *data) {
-  auto *call = reinterpret_cast<ArpCallContext *>(data);
-  for (uint8_t offset = 0; offset < call->count; offset++) {
+void LanScanner::sendBatch(netif *staNetif) {
+  const uint8_t batchCount =
+      static_cast<uint8_t>(min<uint32_t>(ARP_BATCH_SIZE, lastHost_ - nextHost_ + 1));
+#if defined(ESP8266)
+  for (uint8_t offset = 0; offset < batchCount; offset++) {
     ip4_addr_t targetAddress;
-    targetAddress.addr = htonl(call->startIpHostOrder + offset);
-    etharp_request(call->interface, &targetAddress);
+    targetAddress.addr = htonl(nextHost_ + offset);
+    etharp_request(staNetif, &targetAddress);
   }
-  return ERR_OK;
+#else
+  struct SendCall {
+    tcpip_api_call_data base;
+    netif *iface;
+    uint32_t startIpHostOrder;
+    uint8_t count;
+  };
+  SendCall call{{}, staNetif, nextHost_, batchCount};
+  tcpip_api_call(
+      [](tcpip_api_call_data *data) -> err_t {
+        auto *ctx = reinterpret_cast<SendCall *>(data);
+        for (uint8_t offset = 0; offset < ctx->count; offset++) {
+          ip4_addr_t targetAddress;
+          targetAddress.addr = htonl(ctx->startIpHostOrder + offset);
+          etharp_request(ctx->iface, &targetAddress);
+        }
+        return ERR_OK;
+      },
+      &call.base);
+#endif
+  nextHost_ += batchCount;
 }
 
-err_t LanScanner::collectArpEntries(tcpip_api_call_data *data) {
-  auto *call = reinterpret_cast<ArpCallContext *>(data);
+void LanScanner::collectEntries(netif *staNetif) {
+#if defined(ESP8266)
   for (size_t index = 0; index < ARP_TABLE_SIZE; index++) {
     ip4_addr_t *ipAddress = nullptr;
     netif *entryInterface = nullptr;
     eth_addr *macAddress = nullptr;
 
     if (etharp_get_entry(index, &ipAddress, &entryInterface, &macAddress) &&
-        entryInterface == call->interface) {
-      call->scanner->recordDevice(ipAddress->addr, macAddress->addr);
+        entryInterface == staNetif) {
+      recordDevice(ipAddress->addr, macAddress->addr);
     }
   }
-  return ERR_OK;
+#else
+  struct CollectCall {
+    tcpip_api_call_data base;
+    LanScanner *scanner;
+    netif *iface;
+  };
+  CollectCall call{{}, this, staNetif};
+  tcpip_api_call(
+      [](tcpip_api_call_data *data) -> err_t {
+        auto *ctx = reinterpret_cast<CollectCall *>(data);
+        for (size_t index = 0; index < ARP_TABLE_SIZE; index++) {
+          ip4_addr_t *ipAddress = nullptr;
+          netif *entryInterface = nullptr;
+          eth_addr *macAddress = nullptr;
+
+          if (etharp_get_entry(index, &ipAddress, &entryInterface, &macAddress) &&
+              entryInterface == ctx->iface) {
+            ctx->scanner->recordDevice(ipAddress->addr, macAddress->addr);
+          }
+        }
+        return ERR_OK;
+      },
+      &call.base);
+#endif
 }
 
 void LanScanner::recordDevice(uint32_t ipNetworkOrder, const uint8_t mac[6]) {
-  std::lock_guard<std::mutex> guard(lock_);
+  if (devices_.size() >= MAX_DEVICES) {
+    return;
+  }
   for (const auto &existing : devices_) {
     if (existing.ipNetworkOrder == ipNetworkOrder) {
       return;

@@ -1,11 +1,19 @@
 #pragma once
-#include <cstddef>
-#include <cstdint>
+#include <Arduino.h>
+#if defined(ESP8266)
+#include <WiFiClientSecureBearSSL.h>
+#endif
 
-// Mozilla root CA bundle embedded by the ESP32 Arduino core.
-extern const uint8_t CA_BUNDLE_START[] asm("_binary_x509_crt_bundle_start");
-extern const uint8_t CA_BUNDLE_END[] asm("_binary_x509_crt_bundle_end");
+namespace TlsBundle {
 
-inline size_t caBundleLength() {
-  return static_cast<size_t>(CA_BUNDLE_END - CA_BUNDLE_START);
-}
+#if defined(ESP8266)
+// Parsed lazily into a shared BearSSL::X509List only when TLS is actually used.
+BearSSL::X509List *trustAnchors();
+#elif defined(ESP32)
+// PEM bundle of Cloudflare root CAs (GTS Root R4, DigiCert Global Root G2, ISRG Root X1).
+const char *rootCasPem();
+#endif
+
+void releaseTrustAnchors();
+
+}  // namespace TlsBundle

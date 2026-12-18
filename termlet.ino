@@ -1,9 +1,10 @@
-#include <WiFi.h>
 #include "src/console/SerialBridge.h"
 #include "src/console/Target.h"
 #include "src/core/Config.h"
+#include "src/core/Platform.h"
 #include "src/core/ResetButton.h"
 #include "src/core/Settings.h"
+#include "src/core/Storage.h"
 #include "src/network/LanScanner.h"
 #include "src/network/WifiLink.h"
 #include "src/relay/RelayDeployer.h"
@@ -12,8 +13,9 @@
 #include "src/web/SetupApi.h"
 #include "src/web/WebUi.h"
 
-Settings settings;
-Auth auth;
+Storage storage;
+Settings settings(storage);
+Auth auth(storage);
 WifiLink wifi(settings, Config::HOSTNAME, Config::HOTSPOT_SSID, Config::LED_PIN);
 SerialBridge serialBridge;
 Target target;
@@ -37,7 +39,8 @@ void renderResetProgress(int secondsRemaining) {
       progressBar += step > secondsRemaining ? '#' : '.';
     }
     const String prefix = secondsRemaining == 10 ? "\r\n" : "";
-    line = prefix + line + "hold BOOT to reset  [" + progressBar + "]  " + String(secondsRemaining) + " s";
+    line = prefix + line + "hold " + String(Config::RESET_BUTTON_LABEL) + " to reset  [" +
+           progressBar + "]  " + String(secondsRemaining) + " s";
   }
 
   serialBridge.broadcastNotice(line);
@@ -52,17 +55,21 @@ void startRelayTunnel() {
             return serialBridge.readHistory(offset, out, capacity);
           },
           [](const uint8_t *data, size_t length) { serialBridge.write(data, length); },
+          [](const String &method, const String &path, const String &query,
+             const String &ifNoneMatch, const String &body) {
+            WebUi::TunnelHttpResponse prepared =
+                webUi.prepareTunnelHttp({method, path, query, ifNoneMatch, body});
+            return Tunnel::HttpResponse{prepared.head, prepared.file};
+          },
       });
 }
 
 // Exactly one access path is active at a time:
 //   - setup:    hotspot + LAN HTTP protected by the setup claim cookie
 //   - home:     LAN HTTP + port 81 WebSocket protected by the password session
-//   - anywhere: outbound Cloudflare WSS tunnel; HTTP binds to loopback only
+//   - anywhere: outbound Cloudflare WSS tunnel; HTTP handled in-process (no port 80 server)
 // UART0 is wired to the target's console: never log debug output to Serial.
 void setup() {
-  setCpuFrequencyMhz(Config::CPU_FREQUENCY_MHZ);
-
   settings.begin();
   auth.begin();
   resetButton.begin(renderResetProgress);
@@ -71,7 +78,9 @@ void setup() {
   const bool isHomeMode = settings.isSetupComplete() && !settings.isAnywhereMode();
 
   wifi.begin(!isAnywhereMode);
-  serialBridge.begin(Config::TARGET_BAUD_RATE);
+  serialBridge.begin(Config::TARGET_BAUD_RATE,
+                     settings.isSetupComplete() ? Config::SERIAL_RX_BUFFER_BYTES
+                                                : Config::SERIAL_RX_SETUP_BYTES);
   serialBridge.onOutput([](const uint8_t *data, size_t length) { tunnel.feedOutput(data, length); });
   serialBridge.onMessage([](const String &message) { target.handleMessage(message); });
   target.begin([](const uint8_t *data, size_t length) { serialBridge.write(data, length); });
@@ -84,7 +93,15 @@ void setup() {
     serialBridge.serveLocalTerminals(
         Config::TERMINAL_WS_PORT,
         [](const String &message) { return webUi.handleControlMessage(message); },
-        [](const String &cookies) { return auth.isSignedIn(cookies); });
+        [](const String &cookies) { return auth.isSignedIn(cookies); },
+        [](const String &origin) {
+          String lowered = origin;
+          lowered.toLowerCase();
+          const String mdnsOrigin = "http://" + String(Config::HOSTNAME) + ".local";
+          const String ipOrigin = "http://" + wifi.ipAddress();
+          return lowered == mdnsOrigin || lowered == ipOrigin || lowered == mdnsOrigin + ":80" ||
+                 lowered == ipOrigin + ":80";
+        });
     webUi.onSignOutAll([] { serialBridge.dropClients(); });
   } else {
     webUi.begin(true, [] { return true; });
@@ -98,6 +115,7 @@ void setup() {
 
 void loop() {
   wifi.loop();
+  lanScanner.loop();
   webUi.loop();
   serialBridge.loop();
 
@@ -105,15 +123,14 @@ void loop() {
     setupApi.loop();
   }
 
-  tunnel.setNetworkReady(wifi.isOnline());
-  wifi.setTerminalActive(serialBridge.localClientCount() > 0 || tunnel.activeTerminalCount() > 0);
+  tunnel.loop(wifi.isOnline(), wifi.isClockSynced());
+  wifi.setTerminalActive(serialBridge.localClientCount() > 0 || tunnel.isBusy());
 
   if (resetButton.pollHeld()) {
     settings.resetSetup();
-    delay(500);  // Allow the final reset message to flush to open terminals.
+    delay(500);
     ESP.restart();
   }
 
-  // Yield briefly so FreeRTOS can idle the CPU; the 4 KB UART RX buffer absorbs console bursts.
-  delay(1);
+  yield();
 }

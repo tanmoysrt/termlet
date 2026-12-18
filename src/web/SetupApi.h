@@ -1,7 +1,7 @@
 #pragma once
 #include <Arduino.h>
-#include <WebServer.h>
 #include <functional>
+#include "../core/Platform.h"
 #include "../core/Settings.h"
 #include "../network/WifiLink.h"
 #include "../relay/RelayDeployer.h"
@@ -9,22 +9,13 @@
 #include "Auth.h"
 
 // Drives the guided setup wizard (data/setup.html).
-// Step progression is derived purely from persisted Settings and live runtime state so
-// refreshes or reboots resume cleanly:
-//   wifi -> mode -> password                                              (Home)
-//                -> cloudflare [-> account] [-> subdomain] -> worker -> deploy -> passkey  (Anywhere)
-//   -> done
-//
-// The first browser to call GET /api/setup receives an exclusive setup claim cookie; another
-// browser can take over after 5 idle minutes. Main loop task only.
 class SetupApi {
  public:
   SetupApi(Settings &settings, WifiLink &wifi, Auth &auth, RelayDeployer &deployer, Tunnel &tunnel);
 
-  void begin(WebServer &server, std::function<void()> startTunnel);
+  void begin(Platform::HttpServer &server, std::function<void()> startTunnel);
   void loop();
 
-  // Returns true if the current HTTP request holds the active setup claim cookie.
   bool holdsSetupClaim();
 
  private:
@@ -34,6 +25,7 @@ class SetupApi {
   static constexpr unsigned long RESTART_DELAY_MS = 10000;
 
   bool requireClaimHolder();
+  bool requireSameOrigin();
   void sendSetupStatus();
   String resolveCurrentStep();
   String activeRelayHost();
@@ -61,7 +53,7 @@ class SetupApi {
   RelayDeployer &deployer_;
   Tunnel &tunnel_;
 
-  WebServer *server_ = nullptr;
+  Platform::HttpServer *server_ = nullptr;
   std::function<void()> startTunnel_;
 
   String claimToken_;

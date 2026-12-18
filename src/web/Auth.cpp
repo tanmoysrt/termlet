@@ -1,24 +1,29 @@
 #include "Auth.h"
-#include <esp_random.h>
-#include <mbedtls/md.h>
-#include "../core/Config.h"
+#include <string.h>
 #include "../core/HttpCookies.h"
+#include "../core/Platform.h"
+
+Auth::Auth(Storage &storage) : storage_(storage) {}
 
 void Auth::begin() {
-  preferences_.begin(Config::NVS_NAMESPACE, true);
-  hasPassword_ = preferences_.getBytes("salt", salt_, sizeof(salt_)) == sizeof(salt_) &&
-                 preferences_.getBytes("hash", hash_, sizeof(hash_)) == sizeof(hash_);
-  preferences_.end();
+  storage_.begin();
+  const Storage::Record &record = storage_.data();
+  hasPassword_ = record.hasPassword != 0;
+  if (hasPassword_) {
+    memcpy(salt_, record.authSalt, sizeof(salt_));
+    memcpy(hash_, record.authHash, sizeof(hash_));
+  }
 }
 
 String Auth::setPassword(const String &password) {
-  esp_fill_random(salt_, sizeof(salt_));
+  Platform::fillRandom(salt_, sizeof(salt_));
   deriveKey(password, hash_);
 
-  preferences_.begin(Config::NVS_NAMESPACE, false);
-  preferences_.putBytes("salt", salt_, sizeof(salt_));
-  preferences_.putBytes("hash", hash_, sizeof(hash_));
-  preferences_.end();
+  Storage::Record &record = storage_.data();
+  memcpy(record.authSalt, salt_, sizeof(salt_));
+  memcpy(record.authHash, hash_, sizeof(hash_));
+  record.hasPassword = 1;
+  storage_.save();
 
   hasPassword_ = true;
   logoutAll();
@@ -27,6 +32,18 @@ String Auth::setPassword(const String &password) {
 
 Auth::VerifyResult Auth::verifyPassword(const String &password) {
   if (lockedRemainingSeconds() > 0) {
+    return VerifyResult::Locked;
+  }
+
+  if (password.length() > 64) {
+    failedAttempts_++;
+    if (failedAttempts_ < MAX_FAILED_ATTEMPTS) {
+      return VerifyResult::Wrong;
+    }
+    failedAttempts_ = 0;
+    const unsigned long lockoutMs = min(BASE_LOCKOUT_MS << min(lockoutCount_, 7), MAX_LOCKOUT_MS);
+    lockedUntilMs_ = millis() + lockoutMs;
+    lockoutCount_++;
     return VerifyResult::Locked;
   }
 
@@ -52,7 +69,7 @@ Auth::VerifyResult Auth::verifyPassword(const String &password) {
 
 String Auth::createSession() {
   uint8_t raw[16];
-  esp_fill_random(raw, sizeof(raw));
+  Platform::fillRandom(raw, sizeof(raw));
 
   String token;
   token.reserve(32);
@@ -62,7 +79,6 @@ String Auth::createSession() {
     token += hex;
   }
 
-  // Ring buffer: evicts the oldest session when all slots are occupied.
   sessions_[nextSessionSlot_] = token;
   nextSessionSlot_ = (nextSessionSlot_ + 1) % MAX_SESSIONS;
   return token;
@@ -93,12 +109,15 @@ bool Auth::isSignedIn(const String &cookieHeader) const {
     return false;
   }
 
+  bool matched = false;
   for (const auto &session : sessions_) {
-    if (session == token) {
-      return true;
+    if (session.length() == 32 &&
+        constantTimeEquals(reinterpret_cast<const uint8_t *>(session.c_str()),
+                           reinterpret_cast<const uint8_t *>(token.c_str()), 32)) {
+      matched = true;
     }
   }
-  return false;
+  return matched;
 }
 
 unsigned long Auth::lockedRemainingSeconds() const {
@@ -116,8 +135,6 @@ String Auth::clearCookieHeader() {
   return String(SESSION_COOKIE_NAME) + "=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0";
 }
 
-// PBKDF2-HMAC-SHA256 (single 32-byte block). mbedTLS 4 hides its PBKDF2 and HMAC helpers,
-// so HMAC is constructed directly from SHA-256: H(K^opad || H(K^ipad || m)).
 void Auth::deriveKey(const String &password, uint8_t output[32]) const {
   uint8_t ipad[64] = {};
   uint8_t opad[64] = {};
@@ -143,29 +160,15 @@ void Auth::deriveKey(const String &password, uint8_t output[32]) const {
     for (int byte = 0; byte < 32; byte++) {
       output[byte] ^= block[byte];
     }
+    if ((iteration & 0xff) == 0) {
+      yield();
+    }
   }
 }
 
 void Auth::computeHmacSha256(const uint8_t ipad[64], const uint8_t opad[64],
                              const uint8_t *message, size_t length, uint8_t output[32]) {
-  const mbedtls_md_info_t *sha256 = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-  uint8_t innerDigest[32];
-  mbedtls_md_context_t context;
-
-  mbedtls_md_init(&context);
-  mbedtls_md_setup(&context, sha256, 0);
-
-  mbedtls_md_starts(&context);
-  mbedtls_md_update(&context, ipad, 64);
-  mbedtls_md_update(&context, message, length);
-  mbedtls_md_finish(&context, innerDigest);
-
-  mbedtls_md_starts(&context);
-  mbedtls_md_update(&context, opad, 64);
-  mbedtls_md_update(&context, innerDigest, sizeof(innerDigest));
-  mbedtls_md_finish(&context, output);
-
-  mbedtls_md_free(&context);
+  Platform::hmacSha256(ipad, opad, message, length, output);
 }
 
 bool Auth::constantTimeEquals(const uint8_t *left, const uint8_t *right, size_t length) {

@@ -19,15 +19,13 @@ void Target::handleMessage(const String &message) {
     return;
   }
 
-  std::lock_guard<std::mutex> guard(lock_);
   name_ = name;
   cards_ = cards;
   lastSeenMs_ = millis();
   everSeen_ = true;
 }
 
-bool Target::isOnline() {
-  std::lock_guard<std::mutex> guard(lock_);
+bool Target::isOnline() const {
   return everSeen_ && (millis() - lastSeenMs_) < ONLINE_TIMEOUT_MS;
 }
 
@@ -43,8 +41,7 @@ bool Target::sendSysrq(const char *action) {
   return true;
 }
 
-String Target::toJson() {
-  std::lock_guard<std::mutex> guard(lock_);
+String Target::toJson() const {
   const long secondsAgo = everSeen_ ? static_cast<long>((millis() - lastSeenMs_) / 1000) : -1;
 
   return Json::ObjectBuilder()

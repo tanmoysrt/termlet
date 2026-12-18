@@ -1,63 +1,61 @@
 #include "RelayDeployer.h"
-#include <esp_random.h>
+#include "../core/Platform.h"
+#include "../core/TlsBundle.h"
 
 void RelayDeployer::start(const String &apiToken) {
   if (state_ == State::Running) {
     return;
   }
 
-  {
-    std::lock_guard<std::mutex> guard(lock_);
-    apiToken_ = apiToken;
-    accountId_ = "";
-    subdomain_ = "";
-    requestedSubdomain_ = "";
-    workerName_ = "";
-    workerError_ = "";
-    accounts_.clear();
-    workers_.clear();
-  }
-
-  launchTask();
+  apiToken_ = apiToken;
+  accountId_ = "";
+  subdomain_ = "";
+  requestedSubdomain_ = "";
+  workerName_ = "";
+  workerError_ = "";
+  accounts_.clear();
+  workers_.clear();
+  scheduleRun();
 }
 
 void RelayDeployer::chooseAccount(const String &accountId) {
   if (state_ != State::NeedAccount) {
     return;
   }
-  {
-    std::lock_guard<std::mutex> guard(lock_);
-    accountId_ = accountId;
+  bool valid = false;
+  for (const auto &account : accounts_) {
+    if (account.id == accountId) {
+      valid = true;
+      break;
+    }
   }
-  launchTask();
+  if (!valid) {
+    return;
+  }
+  accountId_ = accountId;
+  scheduleRun();
 }
 
 void RelayDeployer::chooseSubdomain(const String &subdomain) {
   if (state_ != State::NeedSubdomain) {
     return;
   }
-  {
-    std::lock_guard<std::mutex> guard(lock_);
-    requestedSubdomain_ = subdomain;
-  }
-  launchTask();
+  requestedSubdomain_ = subdomain;
+  scheduleRun();
 }
 
 void RelayDeployer::chooseWorker(const String &workerName) {
   if (state_ != State::NeedWorker) {
     return;
   }
-  {
-    std::lock_guard<std::mutex> guard(lock_);
-    workerName_ = workerName;
-    workerError_ = "";
-  }
-  launchTask();
+  workerName_ = workerName;
+  workerError_ = "";
+  scheduleRun();
 }
 
 void RelayDeployer::retry() {
-  if (state_ == State::Failed && !copyField(apiToken_).isEmpty()) {
-    launchTask();
+  if (state_ == State::Failed && !apiToken_.isEmpty()) {
+    scheduleRun();
   }
 }
 
@@ -66,224 +64,298 @@ void RelayDeployer::forget() {
     return;
   }
 
-  std::lock_guard<std::mutex> guard(lock_);
   apiToken_ = "";
   boardToken_ = "";
+  pendingBoardToken_ = "";
   error_ = "";
   workerName_ = "";
   workerError_ = "";
   accounts_.clear();
   workers_.clear();
+  phase_ = Phase::None;
   state_ = State::Idle;
+  TlsBundle::releaseTrustAnchors();
 }
 
-String RelayDeployer::error() { return copyField(error_); }
-String RelayDeployer::deployedHost() { return copyField(deployedHost_); }
-String RelayDeployer::boardToken() { return copyField(boardToken_); }
-String RelayDeployer::subdomain() { return copyField(subdomain_); }
-String RelayDeployer::workerError() { return copyField(workerError_); }
-
-std::vector<RelayDeployer::Account> RelayDeployer::accounts() {
-  std::lock_guard<std::mutex> guard(lock_);
-  return accounts_;
-}
-
-std::vector<RelayDeployer::Worker> RelayDeployer::workers() {
-  std::lock_guard<std::mutex> guard(lock_);
-  return workers_;
-}
-
-void RelayDeployer::launchTask() {
+void RelayDeployer::scheduleRun() {
   state_ = State::Running;
   step_ = StepCheck;
-
-  xTaskCreate(
-      [](void *context) {
-        static_cast<RelayDeployer *>(context)->runDeployment();
-        vTaskDelete(nullptr);
-      },
-      "deploy", DEPLOY_TASK_STACK, this, 1, nullptr);
+  if (accountId_.isEmpty()) {
+    phase_ = Phase::ResolveAccount;
+  } else if (subdomain_.isEmpty()) {
+    phase_ = Phase::ResolveSubdomain;
+  } else {
+    phase_ = Phase::ResolveWorker;
+  }
+  nextStepAtMs_ = millis() + STEP_DEFER_MS;
 }
 
-void RelayDeployer::runDeployment() {
-  CloudflareClient client(copyField(apiToken_));
-
-  if (copyField(accountId_).isEmpty() && !resolveAccount(client)) {
+void RelayDeployer::loop(bool readyForTls) {
+  if (state_ != State::Running || !readyForTls) {
     return;
   }
-  if (copyField(subdomain_).isEmpty() && !resolveSubdomain(client)) {
-    return;
-  }
-  if (!resolveWorker(client)) {
+  if (static_cast<long>(millis() - nextStepAtMs_) < 0) {
     return;
   }
 
-  const String worker = copyField(workerName_);
-  const String scriptPath = "/accounts/" + copyField(accountId_) + "/workers/scripts/" + worker;
+  CloudflareClient client(apiToken_);
+  switch (phase_) {
+    case Phase::ResolveAccount:
+      runAccountStep(client);
+      break;
+    case Phase::ResolveSubdomain:
+      runSubdomainStep(client);
+      break;
+    case Phase::ResolveWorker:
+      runWorkerStep(client);
+      break;
+    case Phase::UploadWorker:
+      runUploadStep(client);
+      break;
+    case Phase::EnableSubdomain:
+      runEnableStep(client);
+      break;
+    case Phase::None:
+      break;
+  }
+}
 
-  // Deleting first ensures any prior Durable Object storage (old passkeys) is wiped cleanly.
-  step_ = StepUpload;
+void RelayDeployer::runAccountStep(CloudflareClient &client) {
+  std::vector<Account> found;
+  CloudflareClient::Reply reply = client.get("/accounts?per_page=50", [&](Json::StreamParser &parser) {
+    return parser.forEachArrayElement([&]() {
+      String id;
+      String name;
+      const bool ok = parser.forEachObjectField([&](const String &key) {
+        if (key == "id") return parser.readString(id, 64);
+        if (key == "name") return parser.readString(name, 80);
+        return false;
+      });
+      if (ok && !id.isEmpty() && found.size() < 20) {
+        found.push_back({id, name.isEmpty() ? id : name});
+      }
+      return ok;
+    });
+  });
+
+  if (reply.errorCode == 6003) {
+    failWith("That isn't an API token. Paste the token shown after Create Token.");
+    return;
+  }
+  if (reply.errorCode == 9109 || reply.errorCode == 1000) {
+    failWith("Cloudflare doesn't know this token. Copy it again or make a new one.");
+    return;
+  }
+  if (reply.status == 401 || reply.status == 403) {
+    failWith(TOKEN_PERMISSION_ERROR);
+    return;
+  }
+  if (!reply.isOk()) {
+    failWith(reply.describeError());
+    return;
+  }
+
+  if (found.empty()) {
+    failWith("This token can't see any Cloudflare account.");
+    return;
+  }
+  if (found.size() == 1) {
+    accountId_ = found[0].id;
+    phase_ = Phase::ResolveSubdomain;
+    nextStepAtMs_ = millis() + STEP_DEFER_MS;
+    return;
+  }
+
+  accounts_ = std::move(found);
+  phase_ = Phase::None;
+  state_ = State::NeedAccount;
+}
+
+void RelayDeployer::runSubdomainStep(CloudflareClient &client) {
+  const String path = "/accounts/" + accountId_ + "/workers/subdomain";
+  String existing;
+  CloudflareClient::Reply reply = client.get(path, [&](Json::StreamParser &parser) {
+    return parser.forEachObjectField([&](const String &key) {
+      return key == "subdomain" ? parser.readString(existing, 64) : false;
+    });
+  });
+
+  if (reply.isOk() && !existing.isEmpty()) {
+    subdomain_ = existing;
+    phase_ = Phase::ResolveWorker;
+    nextStepAtMs_ = millis() + STEP_DEFER_MS;
+    return;
+  }
+  if (reply.status == 401 || reply.status == 403) {
+    failWith(TOKEN_PERMISSION_ERROR);
+    return;
+  }
+
+  if (requestedSubdomain_.isEmpty()) {
+    phase_ = Phase::None;
+    state_ = State::NeedSubdomain;
+    return;
+  }
+
+  reply = client.sendJson("PUT", path, "{\"subdomain\":\"" + requestedSubdomain_ + "\"}");
+  if (!reply.isOk()) {
+    failWith(reply.describeError());
+    return;
+  }
+
+  subdomain_ = requestedSubdomain_;
+  phase_ = Phase::ResolveWorker;
+  nextStepAtMs_ = millis() + STEP_DEFER_MS;
+}
+
+void RelayDeployer::runWorkerStep(CloudflareClient &client) {
+  if (workerName_.isEmpty()) {
+    promptForWorker(client, "");
+    return;
+  }
+
+  const String settingsPath = "/accounts/" + accountId_ + "/workers/scripts/" + workerName_ + "/settings";
+  bool owned = false;
+  CloudflareClient::Reply reply = client.get(settingsPath, [&](Json::StreamParser &parser) {
+    owned = parseWorkerOwnership(parser, nullptr, nullptr);
+    return true;
+  });
+
+  if (reply.status == 404 || (reply.isOk() && owned)) {
+    step_ = StepUpload;
+    phase_ = Phase::UploadWorker;
+    nextStepAtMs_ = millis() + STEP_DEFER_MS;
+    return;
+  }
+  if (reply.status == 401 || reply.status == 403) {
+    failWith(TOKEN_PERMISSION_ERROR);
+    return;
+  }
+  if (!reply.isOk()) {
+    failWith(reply.describeError());
+    return;
+  }
+
+  promptForWorker(client, workerName_ + " is another Worker in this account. Pick a new name.");
+}
+
+void RelayDeployer::promptForWorker(CloudflareClient &client, const String &errorMessage) {
+  std::vector<Worker> ownedWorkers;
+  client.get("/accounts/" + accountId_ + "/workers/scripts", [&](Json::StreamParser &parser) {
+    return parser.forEachArrayElement([&]() {
+      String id;
+      String modified;
+      const bool owned = parseWorkerOwnership(parser, &id, &modified);
+      if (owned && !id.isEmpty() && ownedWorkers.size() < 20) {
+        ownedWorkers.push_back({id, modified});
+      }
+      return true;
+    });
+  });
+
+  workers_ = std::move(ownedWorkers);
+  workerName_ = "";
+  workerError_ = errorMessage;
+  phase_ = Phase::None;
+  state_ = State::NeedWorker;
+}
+
+void RelayDeployer::runUploadStep(CloudflareClient &client) {
+  const String scriptPath = "/accounts/" + accountId_ + "/workers/scripts/" + workerName_;
   client.sendJson("DELETE", scriptPath + "?force=true", "");
 
-  const String token = generateRandomHex(32);
-  CloudflareClient::Reply reply =
-      client.uploadWorkerScript(scriptPath, buildUploadMetadata(token), "/relay.js", "relay.js");
+  pendingBoardToken_ = generateRandomHex(32);
+  CloudflareClient::Reply reply = client.uploadWorkerScript(
+      scriptPath, buildUploadMetadata(pendingBoardToken_), "/relay.js", "relay.js");
   if (!reply.isOk()) {
-    failWith(reply.status == 403 ? TOKEN_PERMISSION_ERROR : reply.errorMessage());
+    failWith(reply.status == 403 ? TOKEN_PERMISSION_ERROR : reply.describeError());
     return;
   }
 
   step_ = StepEnable;
-  reply = client.sendJson("POST", scriptPath + "/subdomain",
-                          "{\"enabled\":true,\"previews_enabled\":false}");
+  phase_ = Phase::EnableSubdomain;
+  nextStepAtMs_ = millis() + STEP_DEFER_MS;
+}
+
+void RelayDeployer::runEnableStep(CloudflareClient &client) {
+  const String scriptPath = "/accounts/" + accountId_ + "/workers/scripts/" + workerName_;
+  CloudflareClient::Reply reply =
+      client.sendJson("POST", scriptPath + "/subdomain", "{\"enabled\":true,\"previews_enabled\":false}");
   if (!reply.isOk()) {
-    failWith(reply.errorMessage());
+    failWith(reply.describeError());
     return;
   }
 
-  std::lock_guard<std::mutex> guard(lock_);
-  boardToken_ = token;
-  deployedHost_ = worker + "." + subdomain_ + ".workers.dev";
+  boardToken_ = pendingBoardToken_;
+  pendingBoardToken_ = "";
+  deployedHost_ = workerName_ + "." + subdomain_ + ".workers.dev";
+  phase_ = Phase::None;
   state_ = State::Done;
 }
 
-bool RelayDeployer::resolveAccount(CloudflareClient &client) {
-  CloudflareClient::Reply reply = client.get("/accounts?per_page=50");
-  const int code = reply.errorCode();
-  if (code == 6003) {
-    return failWith("That isn't an API token. Paste the token shown after Create Token.");
-  }
-  if (code == 9109 || code == 1000) {
-    return failWith("Cloudflare doesn't know this token. Copy it again or make a new one.");
-  }
-  if (reply.status == 401 || reply.status == 403) {
-    return failWith(TOKEN_PERMISSION_ERROR);
-  }
-  if (!reply.isOk()) {
-    return failWith(reply.errorMessage());
-  }
-
-  std::vector<Account> found;
-  cJSON *item = nullptr;
-  cJSON_ArrayForEach(item, reply.result()) {
-    const char *id = cJSON_GetStringValue(cJSON_GetObjectItem(item, "id"));
-    const char *name = cJSON_GetStringValue(cJSON_GetObjectItem(item, "name"));
-    if (id) {
-      found.push_back({id, name ? name : id});
-    }
-  }
-
-  if (found.empty()) {
-    return failWith("This token can't see any Cloudflare account.");
-  }
-
-  std::lock_guard<std::mutex> guard(lock_);
-  if (found.size() == 1) {
-    accountId_ = found[0].id;
-    return true;
-  }
-
-  accounts_ = std::move(found);
-  state_ = State::NeedAccount;
-  return false;
+void RelayDeployer::failWith(const String &reason) {
+  error_ = reason;
+  phase_ = Phase::None;
+  state_ = State::Failed;
 }
 
-bool RelayDeployer::resolveSubdomain(CloudflareClient &client) {
-  const String path = "/accounts/" + copyField(accountId_) + "/workers/subdomain";
-  CloudflareClient::Reply reply = client.get(path);
-
-  if (reply.isOk()) {
-    const char *existing = cJSON_GetStringValue(cJSON_GetObjectItem(reply.result(), "subdomain"));
-    if (existing) {
-      return setField(subdomain_, existing);
+bool RelayDeployer::parseWorkerOwnership(Json::StreamParser &parser, String *outId,
+                                         String *outModified) {
+  bool owned = false;
+  parser.forEachObjectField([&](const String &key) -> bool {
+    if (key == "id" && outId) {
+      return parser.readString(*outId, 64);
     }
-  }
-
-  if (reply.status == 401 || reply.status == 403) {
-    return failWith(TOKEN_PERMISSION_ERROR);
-  }
-
-  const String desired = copyField(requestedSubdomain_);
-  if (desired.isEmpty()) {
-    state_ = State::NeedSubdomain;
+    if (key == "modified_on" && outModified) {
+      return parser.readString(*outModified, 40);
+    }
+    if (key == "tags") {
+      return parser.forEachArrayElement([&]() {
+        String tag;
+        if (parser.readString(tag, 32)) {
+          if (tag == WORKER_TAG) {
+            owned = true;
+          }
+          return true;
+        }
+        return false;
+      });
+    }
+    if (key == "named_handlers") {
+      return parser.forEachArrayElement([&]() {
+        return parser.forEachObjectField([&](const String &fieldKey) {
+          if (fieldKey == "name") {
+            String name;
+            if (parser.readString(name, 32)) {
+              if (name == "Relay") {
+                owned = true;
+              }
+              return true;
+            }
+          }
+          return false;
+        });
+      });
+    }
+    if (key == "bindings") {
+      return parser.forEachArrayElement([&]() {
+        return parser.forEachObjectField([&](const String &fieldKey) {
+          if (fieldKey == "class_name") {
+            String className;
+            if (parser.readString(className, 32)) {
+              if (className == "Relay") {
+                owned = true;
+              }
+              return true;
+            }
+          }
+          return false;
+        });
+      });
+    }
     return false;
-  }
-
-  reply = client.sendJson("PUT", path, "{\"subdomain\":\"" + desired + "\"}");
-  if (!reply.isOk()) {
-    return failWith(reply.errorMessage());
-  }
-  return setField(subdomain_, desired);
-}
-
-bool RelayDeployer::resolveWorker(CloudflareClient &client) {
-  const String name = copyField(workerName_);
-  if (name.isEmpty()) {
-    return promptForWorker(client, "");
-  }
-
-  const String settingsPath =
-      "/accounts/" + copyField(accountId_) + "/workers/scripts/" + name + "/settings";
-  CloudflareClient::Reply reply = client.get(settingsPath);
-
-  if (reply.status == 404) {
-    return true;
-  }
-  if (reply.status == 401 || reply.status == 403) {
-    return failWith(TOKEN_PERMISSION_ERROR);
-  }
-  if (!reply.isOk()) {
-    return failWith(reply.errorMessage());
-  }
-  if (isOwnedWorker(reply.result())) {
-    return true;
-  }
-
-  return promptForWorker(client, name + " is another Worker in this account. Pick a new name.");
-}
-
-bool RelayDeployer::promptForWorker(CloudflareClient &client, const String &errorMessage) {
-  std::vector<Worker> ownedWorkers;
-  CloudflareClient::Reply reply = client.get("/accounts/" + copyField(accountId_) + "/workers/scripts");
-
-  cJSON *item = nullptr;
-  cJSON_ArrayForEach(item, reply.result()) {
-    const char *name = cJSON_GetStringValue(cJSON_GetObjectItem(item, "id"));
-    const char *modified = cJSON_GetStringValue(cJSON_GetObjectItem(item, "modified_on"));
-    if (name && isOwnedWorker(item)) {
-      ownedWorkers.push_back({name, modified ? modified : ""});
-    }
-  }
-
-  std::lock_guard<std::mutex> guard(lock_);
-  workers_ = std::move(ownedWorkers);
-  workerName_ = "";
-  workerError_ = errorMessage;
-  state_ = State::NeedWorker;
-  return false;
-}
-
-// Recognizes Workers created by termlet via the "termlet" tag or the "Relay" Durable Object class.
-bool RelayDeployer::isOwnedWorker(cJSON *workerJson) {
-  cJSON *item = nullptr;
-  cJSON_ArrayForEach(item, cJSON_GetObjectItem(workerJson, "tags")) {
-    if (cJSON_IsString(item) && strcmp(item->valuestring, WORKER_TAG) == 0) {
-      return true;
-    }
-  }
-  cJSON_ArrayForEach(item, cJSON_GetObjectItem(workerJson, "named_handlers")) {
-    const char *name = cJSON_GetStringValue(cJSON_GetObjectItem(item, "name"));
-    if (name && strcmp(name, "Relay") == 0) {
-      return true;
-    }
-  }
-  cJSON_ArrayForEach(item, cJSON_GetObjectItem(workerJson, "bindings")) {
-    const char *className = cJSON_GetStringValue(cJSON_GetObjectItem(item, "class_name"));
-    if (className && strcmp(className, "Relay") == 0) {
-      return true;
-    }
-  }
-  return false;
+  });
+  return owned;
 }
 
 String RelayDeployer::buildUploadMetadata(const String &boardToken) {
@@ -298,30 +370,12 @@ String RelayDeployer::buildUploadMetadata(const String &boardToken) {
          "\"migrations\":{\"new_tag\":\"v1\",\"new_sqlite_classes\":[\"Relay\"]}}";
 }
 
-bool RelayDeployer::failWith(const String &reason) {
-  std::lock_guard<std::mutex> guard(lock_);
-  error_ = reason;
-  state_ = State::Failed;
-  return false;
-}
-
-bool RelayDeployer::setField(String &field, const String &value) {
-  std::lock_guard<std::mutex> guard(lock_);
-  field = value;
-  return true;
-}
-
-String RelayDeployer::copyField(const String &field) {
-  std::lock_guard<std::mutex> guard(lock_);
-  return field;
-}
-
 String RelayDeployer::generateRandomHex(size_t byteCount) {
   String hex;
   hex.reserve(byteCount * 2);
   while (byteCount--) {
     char pair[3];
-    snprintf(pair, sizeof(pair), "%02x", static_cast<uint8_t>(esp_random()));
+    snprintf(pair, sizeof(pair), "%02x", static_cast<uint8_t>(Platform::randomWord()));
     hex += pair;
   }
   return hex;

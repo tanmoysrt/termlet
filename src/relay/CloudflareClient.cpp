@@ -1,27 +1,9 @@
 #include "CloudflareClient.h"
 #include <LittleFS.h>
-#include "../core/TlsBundle.h"
 
-bool CloudflareClient::Reply::isOk() const {
-  return status >= 200 && status < 300 &&
-         cJSON_IsTrue(cJSON_GetObjectItem(json.get(), "success"));
-}
-
-cJSON *CloudflareClient::Reply::result() const {
-  return cJSON_GetObjectItem(json.get(), "result");
-}
-
-int CloudflareClient::Reply::errorCode() const {
-  cJSON *firstError = cJSON_GetArrayItem(cJSON_GetObjectItem(json.get(), "errors"), 0);
-  cJSON *codeItem = cJSON_GetObjectItem(firstError, "code");
-  return cJSON_IsNumber(codeItem) ? static_cast<int>(codeItem->valuedouble) : 0;
-}
-
-String CloudflareClient::Reply::errorMessage() const {
-  cJSON *firstError = cJSON_GetArrayItem(cJSON_GetObjectItem(json.get(), "errors"), 0);
-  const char *message = cJSON_GetStringValue(cJSON_GetObjectItem(firstError, "message"));
-  if (message) {
-    return String(message);
+String CloudflareClient::Reply::describeError() const {
+  if (!errorMessage.isEmpty()) {
+    return errorMessage;
   }
   if (status != 0) {
     return "Cloudflare answered " + String(status);
@@ -31,21 +13,23 @@ String CloudflareClient::Reply::errorMessage() const {
 
 CloudflareClient::CloudflareClient(const String &apiToken) : apiToken_(apiToken) {}
 
-CloudflareClient::Reply CloudflareClient::get(const String &path) {
-  return executeRequest("GET", path, "", 0, nullptr);
+CloudflareClient::Reply CloudflareClient::get(const String &path, ResultParser onResult) {
+  return executeRequest("GET", path, "", 0, nullptr, onResult);
 }
 
 CloudflareClient::Reply CloudflareClient::sendJson(const char *method, const String &path,
-                                                   const String &jsonBody) {
-  return executeRequest(method, path, "application/json", jsonBody.length(),
-                        [&](Print &output) { output.print(jsonBody); });
+                                                   const String &jsonBody,
+                                                   ResultParser onResult) {
+  return executeRequest(
+      method, path, "application/json", jsonBody.length(),
+      [&](Print &output) { output.print(jsonBody); }, onResult);
 }
 
 CloudflareClient::Reply CloudflareClient::uploadWorkerScript(const String &path,
                                                              const String &metadataJson,
                                                              const char *littleFsPath,
                                                              const char *moduleName) {
-  File scriptFile = LittleFS.open(littleFsPath);
+  File scriptFile = LittleFS.open(littleFsPath, "r");
   if (!scriptFile) {
     return Reply();
   }
@@ -64,12 +48,14 @@ CloudflareClient::Reply CloudflareClient::uploadWorkerScript(const String &path,
       "PUT", path, "multipart/form-data; boundary=" + String(MULTIPART_BOUNDARY), totalLength,
       [&](Print &output) {
         output.print(header);
-        uint8_t chunk[1024];
+        uint8_t chunk[512];
         while (size_t bytesRead = scriptFile.read(chunk, sizeof(chunk))) {
           output.write(chunk, bytesRead);
+          yield();
         }
         output.print(footer);
-      });
+      },
+      nullptr);
 
   scriptFile.close();
   return reply;
@@ -78,14 +64,15 @@ CloudflareClient::Reply CloudflareClient::uploadWorkerScript(const String &path,
 CloudflareClient::Reply CloudflareClient::executeRequest(const char *method, const String &path,
                                                          const String &contentType,
                                                          size_t contentLength,
-                                                         std::function<void(Print &)> writeBody) {
+                                                         std::function<void(Print &)> writeBody,
+                                                         ResultParser onResult) {
   Reply reply;
-  NetworkClientSecure tls;
-  tls.setCACertBundle(CA_BUNDLE_START, caBundleLength());
+  Platform::TlsClient tls;
+  Platform::configureTls(tls, Platform::maxFreeBlock() >= 10000 ? 1024 : 512);
   tls.setTimeout(IO_TIMEOUT_MS);
-  tls.setHandshakeTimeout(HANDSHAKE_TIMEOUT_SECONDS);
 
   if (!tls.connect(API_HOST, API_PORT)) {
+    reply.errorMessage = Platform::describeTlsError(tls);
     return reply;
   }
 
@@ -106,42 +93,91 @@ CloudflareClient::Reply CloudflareClient::executeRequest(const char *method, con
   }
 
   reply.status = readStatusAndSkipHeaders(tls);
-  const String responseBody = readResponseBody(tls);
+  if (reply.status > 0) {
+    parseEnvelope(tls, reply, onResult);
+  }
   tls.stop();
-
-  reply.json.reset(cJSON_Parse(responseBody.c_str()));
   return reply;
 }
 
-int CloudflareClient::readStatusAndSkipHeaders(NetworkClientSecure &tls) {
-  const String statusLine = tls.readStringUntil('\n');
+int CloudflareClient::readStatusAndSkipHeaders(Platform::TlsClient &tls) {
+  auto readBoundedLine = [&](String &out) -> bool {
+    out = "";
+    const unsigned long startMs = millis();
+    while (millis() - startMs < IO_TIMEOUT_MS) {
+      if (tls.available() > 0) {
+        const int ch = tls.read();
+        if (ch < 0) {
+          continue;
+        }
+        if (ch == '\n') {
+          if (out.endsWith("\r")) {
+            out.remove(out.length() - 1);
+          }
+          return true;
+        }
+        if (out.length() < 512) {
+          out += static_cast<char>(ch);
+        }
+        continue;
+      }
+      if (!tls.connected()) {
+        return false;
+      }
+      yield();
+    }
+    return false;
+  };
+
+  String statusLine;
+  if (!readBoundedLine(statusLine)) {
+    return 0;
+  }
   const int spaceIndex = statusLine.indexOf(' ');
   const int statusCode = spaceIndex >= 0 ? statusLine.substring(spaceIndex + 1).toInt() : 0;
 
-  while (tls.connected() || tls.available()) {
-    if (tls.readStringUntil('\n').length() <= 1) {
+  String line;
+  for (int count = 0; count < 64; count++) {
+    if (!readBoundedLine(line) || line.isEmpty()) {
       break;
     }
   }
   return statusCode;
 }
 
-String CloudflareClient::readResponseBody(NetworkClientSecure &tls) {
-  String body;
-  uint8_t buffer[512];
-  unsigned long lastActivityMs = millis();
-
-  while ((tls.connected() || tls.available()) &&
-         (millis() - lastActivityMs) < IO_TIMEOUT_MS &&
-         body.length() < MAX_REPLY_BYTES) {
-    const int bytesRead = tls.read(buffer, sizeof(buffer));
-    if (bytesRead > 0) {
-      body.concat(reinterpret_cast<const char *>(buffer), bytesRead);
-      lastActivityMs = millis();
-    } else {
-      delay(5);
+void CloudflareClient::parseEnvelope(Platform::TlsClient &tls, Reply &reply,
+                                     ResultParser onResult) {
+  Json::StreamParser parser(tls, IO_TIMEOUT_MS, 65536);
+  parser.forEachObjectField([&](const String &key) -> bool {
+    if (key == "success") {
+      return parser.readBool(reply.success);
     }
-  }
-
-  return body;
+    if (key == "errors") {
+      bool capturedFirst = false;
+      return parser.forEachArrayElement([&]() -> bool {
+        if (capturedFirst) {
+          return false;
+        }
+        capturedFirst = true;
+        return parser.forEachObjectField([&](const String &errKey) -> bool {
+          if (errKey == "code") {
+            long code = 0;
+            if (parser.readNumber(code)) {
+              reply.errorCode = static_cast<int>(code);
+              return true;
+            }
+            return false;
+          }
+          if (errKey == "message") {
+            return parser.readString(reply.errorMessage, 200);
+          }
+          return false;
+        });
+      });
+    }
+    if (key == "result" && onResult) {
+      return onResult(parser);
+    }
+    return false;
+  });
 }

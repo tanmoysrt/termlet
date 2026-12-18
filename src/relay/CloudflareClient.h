@@ -1,32 +1,31 @@
 #pragma once
 #include <Arduino.h>
-#include <NetworkClientSecure.h>
-#include <cJSON.h>
 #include <functional>
-#include <memory>
+#include "../core/Json.h"
+#include "../core/Platform.h"
 
 // Minimal HTTPS/1.0 client for the Cloudflare Workers REST API.
-// Uses HTTP/1.0 so replies are never chunked and can be parsed directly by cJSON.
+// Parses the JSON envelope directly from the TLS stream using Json::StreamParser so
+// even large responses (like /workers/scripts) stay well within ESP8266 heap limits.
 class CloudflareClient {
  public:
-  using JsonDocument = std::unique_ptr<cJSON, void (*)(cJSON *)>;
+  using ResultParser = std::function<bool(Json::StreamParser &)>;
 
   struct Reply {
     int status = 0;
-    JsonDocument json{nullptr, cJSON_Delete};
+    bool success = false;
+    int errorCode = 0;
+    String errorMessage;
 
-    bool isOk() const;
-    cJSON *result() const;
-    int errorCode() const;
-    String errorMessage() const;
+    bool isOk() const { return status >= 200 && status < 300 && success; }
+    String describeError() const;
   };
 
   explicit CloudflareClient(const String &apiToken);
 
-  Reply get(const String &path);
-  Reply sendJson(const char *method, const String &path, const String &jsonBody);
-
-  // Uploads a Worker script from LittleFS alongside its JSON metadata via multipart/form-data.
+  Reply get(const String &path, ResultParser onResult = nullptr);
+  Reply sendJson(const char *method, const String &path, const String &jsonBody,
+                 ResultParser onResult = nullptr);
   Reply uploadWorkerScript(const String &path, const String &metadataJson,
                            const char *littleFsPath, const char *moduleName);
 
@@ -34,15 +33,14 @@ class CloudflareClient {
   static constexpr const char *API_HOST = "api.cloudflare.com";
   static constexpr uint16_t API_PORT = 443;
   static constexpr const char *MULTIPART_BOUNDARY = "termlet-7d3f9a";
-  static constexpr size_t MAX_REPLY_BYTES = 24 * 1024;
   static constexpr unsigned long IO_TIMEOUT_MS = 20000;
-  static constexpr unsigned long HANDSHAKE_TIMEOUT_SECONDS = 30;
 
   Reply executeRequest(const char *method, const String &path, const String &contentType,
-                       size_t contentLength, std::function<void(Print &)> writeBody);
+                       size_t contentLength, std::function<void(Print &)> writeBody,
+                       ResultParser onResult);
 
-  static int readStatusAndSkipHeaders(NetworkClientSecure &tls);
-  static String readResponseBody(NetworkClientSecure &tls);
+  static int readStatusAndSkipHeaders(Platform::TlsClient &tls);
+  static void parseEnvelope(Platform::TlsClient &tls, Reply &reply, ResultParser onResult);
 
   String apiToken_;
 };

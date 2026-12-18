@@ -1,5 +1,6 @@
 #include "WifiLink.h"
 #include <algorithm>
+#include "../core/Config.h"
 
 WifiLink::WifiLink(Settings &settings, const char *hostname, const char *hotspotSsid, int ledPin)
     : settings_(settings), hostname_(hostname), hotspotSsid_(hotspotSsid), ledPin_(ledPin) {}
@@ -8,17 +9,25 @@ void WifiLink::begin(bool advertiseHttp) {
   pinMode(ledPin_, OUTPUT);
   advertiseHttp_ = advertiseHttp;
 
-  // Credentials are persisted in our own NVS namespace by Settings.
   WiFi.persistent(false);
+#if defined(ESP8266)
+  disconnectHandler_ = WiFi.onStationModeDisconnected(
+      [this](const WiFiEventStationModeDisconnected &event) {
+        disconnectReason_ = event.reason;
+      });
+  WiFi.mode(settings_.isSetupComplete() ? WIFI_STA : WIFI_AP_STA);
+  WiFi.hostname(hostname_);
+  WiFi.setSleepMode(WIFI_NONE_SLEEP);
+#else
   WiFi.onEvent(
       [this](WiFiEvent_t, WiFiEventInfo_t info) {
         disconnectReason_ = info.wifi_sta_disconnected.reason;
       },
       ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
-
   WiFi.mode(settings_.isSetupComplete() ? WIFI_STA : WIFI_AP_STA);
   WiFi.setHostname(hostname_);
   WiFi.setSleep(false);
+#endif
 
   if (!settings_.isSetupComplete()) {
     startHotspot();
@@ -30,6 +39,18 @@ void WifiLink::begin(bool advertiseHttp) {
 }
 
 void WifiLink::loop() {
+  if (hotspotUp_) {
+    dnsServer_.processNextRequest();
+  }
+  if (isOnline()) {
+#if defined(ESP8266)
+    if (advertiseHttp_) {
+      MDNS.update();
+    }
+#endif
+    syncClockIfOnline();
+  }
+
   startPendingJoin();
   trackJoinProgress();
   reconnectIfNeeded();
@@ -44,8 +65,11 @@ void WifiLink::setTerminalActive(bool active) {
   }
 
   terminalActive_ = active;
-  // Max modem sleep wakes on every third beacon (~300 ms): low heat, fine for relay heartbeats.
+#if defined(ESP8266)
+  WiFi.setSleepMode(active ? WIFI_NONE_SLEEP : WIFI_MODEM_SLEEP);
+#else
   WiFi.setSleep(active ? WIFI_PS_NONE : WIFI_PS_MAX_MODEM);
+#endif
 }
 
 void WifiLink::finishSetup() {
@@ -74,26 +98,29 @@ void WifiLink::joinNetwork(const String &ssid, const String &password) {
   joinSsid_ = ssid;
   joinPassword_ = password;
   joinState_ = JoinState::Joining;
-  // Defer switching channels briefly so the HTTP 202 response can flush first.
   joinScheduledAtMs_ = millis() + JOIN_DELAY_MS;
   joinDispatched_ = false;
 }
 
 void WifiLink::connectSavedNetwork() {
   WiFi.setAutoReconnect(true);
-  const char *password = settings_.wifiPassword().isEmpty() ? nullptr : settings_.wifiPassword().c_str();
+  const char *password =
+      settings_.wifiPassword().isEmpty() ? nullptr : settings_.wifiPassword().c_str();
   WiFi.begin(settings_.wifiSsid().c_str(), password);
 }
 
 void WifiLink::startHotspot() {
   hotspotUp_ = true;
-  WiFi.softAP(hotspotSsid_);
-
-  // Answer every DNS query with our own IP so mobile OS captive-portal probes open setup.
   const IPAddress hotspotIp(192, 168, 4, 1);
   const IPAddress subnetMask(255, 255, 255, 0);
+#if defined(ESP8266)
+  WiFi.softAPConfig(hotspotIp, hotspotIp, subnetMask);
+  WiFi.softAP(hotspotSsid_);
+#else
+  WiFi.softAP(hotspotSsid_);
   const IPAddress dhcpStart(192, 168, 4, 2);
   WiFi.softAPConfig(hotspotIp, hotspotIp, subnetMask, dhcpStart, hotspotIp);
+#endif
   dnsServer_.start(53, "*", hotspotIp);
 
   startScan();
@@ -111,11 +138,21 @@ void WifiLink::stopHotspotWhenDue() {
 }
 
 void WifiLink::restartMdns() {
-  MDNS.end();
-  MDNS.begin(hostname_);
-  if (advertiseHttp_) {
-    MDNS.addService("http", "tcp", 80);
+  if (!advertiseHttp_) {
+    return;
   }
+  MDNS.end();
+  if (MDNS.begin(hostname_)) {
+    MDNS.addService("http", "tcp", Config::HTTP_PORT);
+  }
+}
+
+void WifiLink::syncClockIfOnline() {
+  if (ntpStarted_) {
+    return;
+  }
+  ntpStarted_ = true;
+  configTime(0, 0, "time.cloudflare.com", "pool.ntp.org");
 }
 
 void WifiLink::startPendingJoin() {
@@ -153,8 +190,11 @@ void WifiLink::trackJoinProgress() {
 void WifiLink::handleJoinSucceeded() {
   settings_.saveWifi(joinSsid_, joinPassword_);
   joinState_ = JoinState::Joined;
+  scanResults_.clear();
+  scanResults_.shrink_to_fit();
   WiFi.setAutoReconnect(true);
   restartMdns();
+  syncClockIfOnline();
 }
 
 void WifiLink::handleJoinFailed(bool timedOut) {
@@ -174,15 +214,26 @@ void WifiLink::handleJoinFailed(bool timedOut) {
 }
 
 bool WifiLink::isAuthFailure() const {
+#if defined(ESP8266)
+  return disconnectReason_ == WIFI_DISCONNECT_REASON_AUTH_FAIL ||
+         disconnectReason_ == WIFI_DISCONNECT_REASON_4WAY_HANDSHAKE_TIMEOUT ||
+         disconnectReason_ == WIFI_DISCONNECT_REASON_HANDSHAKE_TIMEOUT ||
+         disconnectReason_ == WIFI_DISCONNECT_REASON_AUTH_EXPIRE;
+#else
   return disconnectReason_ == WIFI_REASON_AUTH_FAIL ||
          disconnectReason_ == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT ||
          disconnectReason_ == WIFI_REASON_HANDSHAKE_TIMEOUT ||
          disconnectReason_ == WIFI_REASON_AUTH_EXPIRE;
+#endif
 }
 
 bool WifiLink::isNetworkNotFound() const {
+#if defined(ESP8266)
+  return disconnectReason_ == WIFI_DISCONNECT_REASON_NO_AP_FOUND;
+#else
   return disconnectReason_ == WIFI_REASON_NO_AP_FOUND ||
          disconnectReason_ == WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY;
+#endif
 }
 
 void WifiLink::tuneTransmitPower() {
@@ -195,7 +246,6 @@ void WifiLink::tuneTransmitPower() {
 
   lastPowerCheckMs_ = millis();
   const int rssi = WiFi.RSSI();
-  // Hysteresis avoids oscillating transmit power when signal hovers near the threshold.
   const bool needFullPower =
       rssi < RSSI_FULL_POWER_THRESHOLD || (fullTransmitPower_ && rssi < RSSI_LOW_POWER_THRESHOLD);
 
@@ -204,11 +254,16 @@ void WifiLink::tuneTransmitPower() {
   }
 
   fullTransmitPower_ = needFullPower;
+#if defined(ESP8266)
+  WiFi.setOutputPower(needFullPower ? 20.5f : 15.0f);
+#else
   WiFi.setTxPower(needFullPower ? WIFI_POWER_19_5dBm : WIFI_POWER_15dBm);
+#endif
 }
 
 void WifiLink::reconnectIfNeeded() {
-  if (settings_.wifiSsid().isEmpty() || joinState_ == JoinState::Joining || WiFi.status() == WL_CONNECTED) {
+  if (settings_.wifiSsid().isEmpty() || joinState_ == JoinState::Joining ||
+      WiFi.status() == WL_CONNECTED) {
     return;
   }
   if (millis() - lastReconnectMs_ < RECONNECT_INTERVAL_MS) {
@@ -220,7 +275,6 @@ void WifiLink::reconnectIfNeeded() {
 }
 
 void WifiLink::updateStatusLed() {
-  // Solid: online. Slow blink: setup hotspot. Fast blink: searching for saved Wi-Fi.
   bool ledOn = WiFi.status() == WL_CONNECTED;
   if (hotspotUp_) {
     ledOn = ((millis() / 500) % 2) != 0;
@@ -228,7 +282,7 @@ void WifiLink::updateStatusLed() {
     ledOn = ((millis() / 125) % 2) != 0;
   }
 
-  digitalWrite(ledPin_, ledOn);
+  digitalWrite(ledPin_, Config::LED_ACTIVE_LOW ? !ledOn : ledOn);
 }
 
 void WifiLink::collectScanResults() {
@@ -239,15 +293,19 @@ void WifiLink::collectScanResults() {
 
   scanResults_.clear();
   for (int index = 0; index < count; index++) {
-    upsertScanResult({
-        WiFi.SSID(index),
-        WiFi.RSSI(index),
-        WiFi.encryptionType(index) != WIFI_AUTH_OPEN,
-    });
+#if defined(ESP8266)
+    const bool encrypted = WiFi.encryptionType(index) != ENC_TYPE_NONE;
+#else
+    const bool encrypted = WiFi.encryptionType(index) != WIFI_AUTH_OPEN;
+#endif
+    upsertScanResult({WiFi.SSID(index), WiFi.RSSI(index), encrypted});
   }
 
   std::sort(scanResults_.begin(), scanResults_.end(),
             [](const NetworkInfo &left, const NetworkInfo &right) { return left.rssi > right.rssi; });
+  if (scanResults_.size() > MAX_SCAN_RESULTS) {
+    scanResults_.resize(MAX_SCAN_RESULTS);
+  }
   WiFi.scanDelete();
 }
 

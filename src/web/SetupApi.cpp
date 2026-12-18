@@ -1,5 +1,4 @@
 #include "SetupApi.h"
-#include <esp_random.h>
 #include "../core/HttpCookies.h"
 #include "../core/Json.h"
 
@@ -7,15 +6,15 @@ SetupApi::SetupApi(Settings &settings, WifiLink &wifi, Auth &auth,
                    RelayDeployer &deployer, Tunnel &tunnel)
     : settings_(settings), wifi_(wifi), auth_(auth), deployer_(deployer), tunnel_(tunnel) {}
 
-void SetupApi::begin(WebServer &server, std::function<void()> startTunnel) {
+void SetupApi::begin(Platform::HttpServer &server, std::function<void()> startTunnel) {
   server_ = &server;
   startTunnel_ = startTunnel;
 
   server.on("/api/setup", HTTP_GET, [this] { sendSetupStatus(); });
-  server.on("/api/setup/mode", HTTP_POST, [this] { if (requireClaimHolder()) handleSetMode(); });
-  server.on("/api/setup/password", HTTP_POST, [this] { if (requireClaimHolder()) handleSetPassword(); });
-  server.on("/api/setup/cloudflare", HTTP_POST, [this] { if (requireClaimHolder()) handleCloudflareAction(); });
-  server.on("/api/setup/code", HTTP_POST, [this] { if (requireClaimHolder()) handleRequestNewCode(); });
+  server.on("/api/setup/mode", HTTP_POST, [this] { if (requireSameOrigin() && requireClaimHolder()) handleSetMode(); });
+  server.on("/api/setup/password", HTTP_POST, [this] { if (requireSameOrigin() && requireClaimHolder()) handleSetPassword(); });
+  server.on("/api/setup/cloudflare", HTTP_POST, [this] { if (requireSameOrigin() && requireClaimHolder()) handleCloudflareAction(); });
+  server.on("/api/setup/code", HTTP_POST, [this] { if (requireSameOrigin() && requireClaimHolder()) handleRequestNewCode(); });
 
   if (settings_.needsRelayReset()) {
     tunnel_.requestRelayReset();
@@ -23,6 +22,7 @@ void SetupApi::begin(WebServer &server, std::function<void()> startTunnel) {
 }
 
 void SetupApi::loop() {
+  deployer_.loop(wifi_.isOnline() && wifi_.isClockSynced());
   adoptCompletedDeploy();
   syncRelayEnrollment();
 
@@ -45,6 +45,33 @@ bool SetupApi::holdsSetupClaim() {
   return true;
 }
 
+bool SetupApi::requireSameOrigin() {
+  const String origin = server_->header("Origin");
+  if (origin.isEmpty()) {
+    return true;
+  }
+  const int schemeEnd = origin.indexOf("://");
+  if (schemeEnd < 0) {
+    sendJson(403, "{\"error\":\"Bad origin\"}");
+    return false;
+  }
+  String originHost = origin.substring(schemeEnd + 3);
+  const int slashIndex = originHost.indexOf('/');
+  if (slashIndex >= 0) {
+    originHost = originHost.substring(0, slashIndex);
+  }
+  originHost.toLowerCase();
+
+  String expectedHost = server_->hostHeader();
+  expectedHost.toLowerCase();
+  if (originHost == expectedHost || originHost == expectedHost + ":80" ||
+      expectedHost == originHost + ":80") {
+    return true;
+  }
+  sendJson(403, "{\"error\":\"Bad origin\"}");
+  return false;
+}
+
 bool SetupApi::requireClaimHolder() {
   if (holdsSetupClaim()) {
     return true;
@@ -60,10 +87,15 @@ void SetupApi::sendSetupStatus() {
       return;
     }
 
-    claimToken_ = String(esp_random(), HEX) + String(esp_random(), HEX) + String(esp_random(), HEX);
+    char tokenBuffer[25];
+    snprintf(tokenBuffer, sizeof(tokenBuffer), "%08x%08x%08x",
+             static_cast<unsigned>(Platform::randomWord()),
+             static_cast<unsigned>(Platform::randomWord()),
+             static_cast<unsigned>(Platform::randomWord()));
+    claimToken_ = tokenBuffer;
     lastClaimSeenMs_ = millis();
     server_->sendHeader(
-        "Set-Cookie",
+        F("Set-Cookie"),
         String(CLAIM_COOKIE_NAME) + "=" + claimToken_ + "; Path=/; HttpOnly; SameSite=Strict");
   }
 
@@ -142,7 +174,6 @@ String SetupApi::activeRelayHost() {
 }
 
 String SetupApi::buildProgressJson() {
-  // Four UI rows: check token (0), upload relay (1), enable address (2), connect tunnel (3).
   static constexpr const char *ROW_STATES[] = {"done", "busy", "fail", "todo"};
   const int currentStep = settings_.relayHost().isEmpty() ? deployer_.step() : 3;
   const bool failed =
@@ -306,8 +337,12 @@ void SetupApi::completeSetup() {
 }
 
 void SetupApi::sendJson(int statusCode, const String &jsonBody) {
-  server_->sendHeader("Cache-Control", "no-store");
-  server_->send(statusCode, "application/json", jsonBody);
+  server_->sendHeader(F("X-Frame-Options"), F("DENY"));
+  server_->sendHeader(F("Content-Security-Policy"), F("frame-ancestors 'none'"));
+  server_->sendHeader(F("X-Content-Type-Options"), F("nosniff"));
+  server_->sendHeader(F("Referrer-Policy"), F("no-referrer"));
+  server_->sendHeader(F("Cache-Control"), F("no-store"));
+  server_->send(statusCode, F("application/json"), jsonBody);
 }
 
 bool SetupApi::isValidWorkersLabel(const String &label) {
@@ -324,7 +359,6 @@ bool SetupApi::isValidWorkersLabel(const String &label) {
   return true;
 }
 
-// Reject whitespace or extraneous text before sending Authorization headers to Cloudflare.
 bool SetupApi::isValidApiToken(const String &token) {
   if (token.length() < 20 || token.length() > 200) {
     return false;

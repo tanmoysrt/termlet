@@ -1,23 +1,31 @@
 #pragma once
 #include <Arduino.h>
-#include <NetworkClient.h>
-#include <WebSocketsClient.h>
-#include <freertos/stream_buffer.h>
-#include <atomic>
+#include <FS.h>
 #include <functional>
-#include <mutex>
+#include <memory>
+#include "WsClient.h"
 
 // Maintains a single outbound WSS connection to the Cloudflare Relay in "From anywhere" mode.
-// Runs in its own FreeRTOS task so slow WAN links never stall the local serial console.
+// Uses WsClient (4 KB BearSSL TX + multi-frame batching) so static files and terminal bursts
+// transfer up to 4 KB per WAN RTT instead of 512 B.
 //
 // Wire framing matches relay/src/frames.js: [type: u8][streamId: u16 big-endian][payload].
-// Streams 1..1023 are interactive terminals; streams >= 1024 are tunneled to loopback port 80.
 class Tunnel {
  public:
+  struct HttpResponse {
+    String head;
+    File file;
+  };
+
+  using HttpDispatcher = std::function<HttpResponse(const String &method, const String &path,
+                                                    const String &query, const String &ifNoneMatch,
+                                                    const String &body)>;
+
   struct Hooks {
     std::function<String(const String &)> onControl;
     std::function<size_t(size_t, uint8_t *, size_t)> readHistory;
     std::function<void(const uint8_t *, size_t)> writeInput;
+    HttpDispatcher onHttp;
   };
 
   struct SetupState {
@@ -28,17 +36,17 @@ class Tunnel {
   };
 
   void start(const String &relayHost, const String &boardToken, const Hooks &hooks);
+  void loop(bool networkReady, bool clockSynced);
 
-  void setNetworkReady(bool ready) { networkReady_ = ready; }
   bool isOnline() const { return online_; }
   int activeTerminalCount() const { return activeTerminals_; }
+  bool isBusy() const;
 
-  // Called from the main loop task with new serial output for remote terminals.
   void feedOutput(const uint8_t *data, size_t length);
 
   void requestRelayReset() { wantReset_ = true; }
   void requestEnrollmentCode() { wantCode_ = true; }
-  SetupState setupState();
+  SetupState setupState() const { return setupState_; }
 
  private:
   enum FrameType : uint8_t {
@@ -51,67 +59,74 @@ class Tunnel {
     Control = 7,
   };
 
-  static constexpr uint32_t TASK_STACK_BYTES = 8192;
   static constexpr uint16_t FIRST_HTTP_STREAM_ID = 1024;
   static constexpr int MAX_HTTP_STREAMS = 4;
   static constexpr int MAX_TERMINALS = 4;
+  static constexpr int HTTP_CHUNKS_PER_TICK = 4;
   static constexpr size_t FRAME_HEADER_BYTES = 3;
-  static constexpr size_t MAX_PAYLOAD_BYTES = 1024;  // Below 1400 so WebSocketsClient avoids extra copies.
-  static constexpr size_t OUTPUT_BUFFER_BYTES = 4096;
-  static constexpr size_t MAX_TRACKED_HEADERS = 2048;
+  static constexpr size_t MAX_PAYLOAD_BYTES = 1000;  // 4 frames (4044 B) fit in one 4096 B TLS record.
+  static constexpr size_t MAX_HTTP_REQUEST_BYTES = 2048;
+  static constexpr unsigned long HTTP_STREAM_TIMEOUT_MS = 25000;
+  static constexpr unsigned long HTTP_WAKE_HOLD_MS = 15000;
 
   struct HttpStream {
     uint16_t streamId = 0;
-    NetworkClient client;
-    String headerBuffer;
-    bool headersComplete = false;
-    long remainingBodyBytes = -1;
+    String rawRequest;
+    int headerEnd = -1;
+    long contentLength = 0;
+    unsigned long openedAtMs = 0;
+    File responseFile;
+    bool responding = false;
   };
 
-  void runTask();
-  void handleWebSocketEvent(WStype_t eventType, uint8_t *payload, size_t length);
+  void connectWebSocket();
+  void handleStateChange(bool connected);
+  void handleBinaryMessage(const uint8_t *payload, size_t length);
   void handleFrame(uint8_t type, uint16_t streamId, const uint8_t *payload, size_t length);
   void dispatchSetupCommands();
   void handleRelayControl(const String &jsonText);
 
   void openHttpStream(uint16_t streamId);
-  void pumpHttpStreams();
+  void appendHttpData(HttpStream &stream, const uint8_t *payload, size_t length);
+  void dispatchHttpStream(HttpStream &stream);
+  void pumpHttpResponses();
+  void expireStuckHttpStreams();
   void closeHttpStream(HttpStream &stream, bool notifyRelay);
   HttpStream *findHttpStream(uint16_t streamId);
+  bool hasActiveHttpStreams() const;
 
   void openTerminalStream(uint16_t streamId);
   void closeTerminalStream(uint16_t streamId);
   bool isKnownTerminal(uint16_t streamId);
   uint16_t *findTerminalSlot(uint16_t streamId);
   void replayHistory(uint16_t streamId);
-  void pumpTerminalOutput();
   void sendControlReply(uint16_t streamId, const String &message);
 
-  bool hasActiveStreams();
   void dropAllStreams();
-  void sendTextFrame(uint8_t type, uint16_t streamId, const String &text);
-  void sendFrame(uint8_t type, uint16_t streamId, size_t payloadLength);
+  void queueBytesChunked(uint8_t type, uint16_t streamId, const uint8_t *data, size_t length);
+  void queueTextFrame(uint8_t type, uint16_t streamId, const String &text);
+  void queueFrame(uint8_t type, uint16_t streamId, const uint8_t *payload, size_t payloadLength);
 
-  static bool advanceHttpResponseState(HttpStream &stream, const uint8_t *data, size_t length);
-  static long parseContentLength(String headers);
+  static long parseHeaderLong(const String &headers, const char *lowerName);
+  static String parseHeaderValue(const String &headers, const char *lowerName);
 
   String relayHost_;
   String boardToken_;
   Hooks hooks_;
-  WebSocketsClient wsClient_;
-  StreamBufferHandle_t outputBuffer_ = nullptr;
+  WsClient wsClient_;
 
-  std::atomic<bool> networkReady_{false};
-  std::atomic<bool> online_{false};
-  std::atomic<bool> wantReset_{false};
-  std::atomic<bool> wantCode_{false};
-  std::atomic<int> activeTerminals_{0};
+  bool started_ = false;
+  bool wsConfigured_ = false;
+  bool online_ = false;
+  bool wantReset_ = false;
+  bool wantCode_ = false;
   bool resetSent_ = false;
+  bool hasHttpActivity_ = false;
+  int activeTerminals_ = 0;
+  unsigned long lastHttpActivityMs_ = 0;
 
-  std::mutex setupLock_;
   SetupState setupState_;
-
   HttpStream httpStreams_[MAX_HTTP_STREAMS];
   uint16_t terminalIds_[MAX_TERMINALS] = {};
-  uint8_t txBuffer_[FRAME_HEADER_BYTES + MAX_PAYLOAD_BYTES] = {};
+  std::unique_ptr<uint8_t[]> ioBuffer_;
 };

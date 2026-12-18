@@ -1,85 +1,83 @@
 #include "Settings.h"
-#include "Config.h"
+#include <string.h>
+
+Settings::Settings(Storage &storage) : storage_(storage) {}
 
 void Settings::begin() {
-  preferences_.begin(Config::NVS_NAMESPACE, true);
-  wifiSsid_ = preferences_.getString("ssid", "");
-  wifiPassword_ = preferences_.getString("pass", "");
-  mode_ = static_cast<Mode>(preferences_.getUChar("mode", 0));
-  setupComplete_ = preferences_.getBool("done", false);
-  relayHost_ = preferences_.getString("relay_host", "");
-  relayToken_ = preferences_.getString("relay_token", "");
-  needsRelayReset_ = preferences_.getBool("relay_new", false);
-  wakeMac_ = preferences_.getString("wol_mac", "");
-  wakeLabel_ = preferences_.getString("wol_label", "");
-  preferences_.end();
+  storage_.begin();
+  const Storage::Record &record = storage_.data();
+
+  wifiSsid_ = record.wifiSsid;
+  wifiPassword_ = record.wifiPassword;
+  mode_ = static_cast<Mode>(record.mode <= static_cast<uint8_t>(Mode::Anywhere) ? record.mode : 0);
+  setupComplete_ = record.setupComplete != 0;
+  relayHost_ = record.relayHost;
+  relayToken_ = record.relayToken;
+  needsRelayReset_ = record.needsRelayReset != 0;
+  wakeMac_ = record.wakeMac;
+  wakeLabel_ = record.wakeLabel;
 }
 
 void Settings::saveWifi(const String &ssid, const String &password) {
-  updateNvs([&] {
-    wifiSsid_ = ssid;
-    wifiPassword_ = password;
-    preferences_.putString("ssid", wifiSsid_);
-    preferences_.putString("pass", wifiPassword_);
-  });
+  wifiSsid_ = ssid;
+  wifiPassword_ = password;
+  Storage::copyText(storage_.data().wifiSsid, sizeof(storage_.data().wifiSsid), wifiSsid_);
+  Storage::copyText(storage_.data().wifiPassword, sizeof(storage_.data().wifiPassword), wifiPassword_);
+  storage_.save();
 }
 
 void Settings::saveMode(Mode mode) {
-  updateNvs([&] {
-    mode_ = mode;
-    preferences_.putUChar("mode", static_cast<uint8_t>(mode_));
-  });
+  mode_ = mode;
+  storage_.data().mode = static_cast<uint8_t>(mode_);
+  storage_.save();
 }
 
 void Settings::saveRelay(const String &host, const String &token) {
-  updateNvs([&] {
-    relayHost_ = host;
-    relayToken_ = token;
-    needsRelayReset_ = true;
-    preferences_.putString("relay_host", relayHost_);
-    preferences_.putString("relay_token", relayToken_);
-    preferences_.putBool("relay_new", true);
-  });
+  relayHost_ = host;
+  relayToken_ = token;
+  needsRelayReset_ = true;
+
+  Storage::copyText(storage_.data().relayHost, sizeof(storage_.data().relayHost), relayHost_);
+  Storage::copyText(storage_.data().relayToken, sizeof(storage_.data().relayToken), relayToken_);
+  storage_.data().needsRelayReset = 1;
+  storage_.save();
 }
 
 void Settings::saveWake(const String &mac, const String &label) {
-  updateNvs([&] {
-    wakeMac_ = mac;
-    wakeLabel_ = label;
-    preferences_.putString("wol_mac", wakeMac_);
-    preferences_.putString("wol_label", wakeLabel_);
-  });
+  wakeMac_ = mac;
+  wakeLabel_ = label;
+  Storage::copyText(storage_.data().wakeMac, sizeof(storage_.data().wakeMac), wakeMac_);
+  Storage::copyText(storage_.data().wakeLabel, sizeof(storage_.data().wakeLabel), wakeLabel_);
+  storage_.save();
 }
 
 void Settings::markRelayReset() {
-  updateNvs([&] {
-    needsRelayReset_ = false;
-    preferences_.putBool("relay_new", false);
-  });
+  needsRelayReset_ = false;
+  storage_.data().needsRelayReset = 0;
+  storage_.save();
 }
 
 void Settings::markSetupComplete() {
-  updateNvs([&] {
-    setupComplete_ = true;
-    preferences_.putBool("done", true);
-  });
+  setupComplete_ = true;
+  storage_.data().setupComplete = 1;
+  storage_.save();
 }
 
 void Settings::resetSetup() {
-  static constexpr const char *RESET_KEYS[] = {
-      "mode", "done", "relay_host", "relay_token", "relay_new", "salt", "hash",
-  };
+  mode_ = Mode::Unset;
+  setupComplete_ = false;
+  relayHost_ = "";
+  relayToken_ = "";
+  needsRelayReset_ = false;
 
-  updateNvs([&] {
-    for (const char *key : RESET_KEYS) {
-      preferences_.remove(key);
-    }
-  });
-}
-
-template <typename Fn>
-void Settings::updateNvs(Fn change) {
-  preferences_.begin(Config::NVS_NAMESPACE, false);
-  change();
-  preferences_.end();
+  Storage::Record &record = storage_.data();
+  record.mode = 0;
+  record.setupComplete = 0;
+  record.needsRelayReset = 0;
+  record.hasPassword = 0;
+  record.relayHost[0] = '\0';
+  record.relayToken[0] = '\0';
+  memset(record.authSalt, 0, sizeof(record.authSalt));
+  memset(record.authHash, 0, sizeof(record.authHash));
+  storage_.save();
 }

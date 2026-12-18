@@ -18,7 +18,9 @@ String extract(const String &cookieHeader, const char *cookieName) {
     }
 
     if (cookieHeader.substring(position, position + prefix.length()) == prefix) {
-      return cookieHeader.substring(position + prefix.length(), segmentEnd);
+      String value = cookieHeader.substring(position + prefix.length(), segmentEnd);
+      value.trim();
+      return value;
     }
 
     position = segmentEnd + 1;
