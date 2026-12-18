@@ -9,22 +9,35 @@ const SECURITY_HEADERS = {
   "Referrer-Policy": "no-referrer",
 };
 
-// Every request goes to the one Relay object. Only the board, with its token, may open /_board.
+const textEncoder = new TextEncoder();
+
 export default {
-  async fetch(req, env) {
-    const url = new URL(req.url);
-    if (url.pathname === "/_board" && !(await isBoard(req, env))) return new Response("Unauthorized", { status: 401 });
-    const res = await env.RELAY.get(env.RELAY.idFromName("board")).fetch(req);
-    if (res.status === 101) return res;
-    const out = new Response(res.body, res);
-    for (const [name, value] of Object.entries(SECURITY_HEADERS)) out.headers.set(name, value);
-    return out;
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname === "/_board" && !(await isAuthorizedBoard(request, env))) {
+      return new Response("Unauthorized", { status: 401 });
+    }
+
+    const relayStub = env.RELAY.get(env.RELAY.idFromName("board"));
+    const response = await relayStub.fetch(request);
+    if (response.status === 101) {
+      return response;
+    }
+
+    const securedResponse = new Response(response.body, response);
+    for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
+      securedResponse.headers.set(name, value);
+    }
+    return securedResponse;
   },
 };
 
-async function isBoard(req, env) {
-  if (!env.BOARD_TOKEN || req.headers.get("Upgrade") !== "websocket") return false;
-  const got = new TextEncoder().encode(req.headers.get("Authorization") || "");
-  const want = new TextEncoder().encode(`Bearer ${env.BOARD_TOKEN}`);
-  return got.length === want.length && crypto.subtle.timingSafeEqual(got, want);
+async function isAuthorizedBoard(request, env) {
+  if (!env.BOARD_TOKEN || request.headers.get("Upgrade") !== "websocket") {
+    return false;
+  }
+
+  const provided = textEncoder.encode(request.headers.get("Authorization") || "");
+  const expected = textEncoder.encode(`Bearer ${env.BOARD_TOKEN}`);
+  return provided.length === expected.length && crypto.subtle.timingSafeEqual(provided, expected);
 }

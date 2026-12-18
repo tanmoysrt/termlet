@@ -1,138 +1,246 @@
-import { randomId, sha256hex, challengeOf, verifyRegistration, verifyAssertion } from "./webauthn.js";
-import { PASSKEY_JS } from "./pages.js";
+import {
+  extractChallenge,
+  randomToken,
+  sha256Hex,
+  verifyAssertion,
+  verifyRegistration,
+} from "./webauthn.js";
+import { PASSKEY_CLIENT_JS } from "./pages/passkey-client.js";
 
-const COOKIE = "__Host-termlet";
-const SESSION_MS = 30 * 24 * 3600e3;
-const CHALLENGE_MS = 5 * 60e3;
-const CODE_TRIES = 5;
-const RATE_LIMIT = 30; // POSTs to /_auth/ per IP per minute
+const SESSION_COOKIE_NAME = "__Host-termlet";
+const SESSION_LIFETIME_MS = 30 * 24 * 3600 * 1000;
+const CHALLENGE_LIFETIME_MS = 5 * 60 * 1000;
+const MAX_CODE_ATTEMPTS = 5;
+const RATE_LIMIT_PER_MINUTE = 30;
 
-// Passkeys and sessions, kept in the Durable Object's storage:
-//   pk:<credential id>  { id, jwk, alg, count, name, created, used }
-//   s:<sha256(token)>   { pk, expires }
-//   c:<challenge>       { kind, expires, code }
-//   code                { hash, expires, tries }   one setup or "add a device" code at a time
-//   user                the WebAuthn user handle
-// Nothing reaches the board before a passkey sign-in.
-export class Auth {
+/**
+ * Manages WebAuthn passkeys, browser sessions, and one-time enrollment codes inside
+ * Durable Object storage.
+ *
+ * Storage schema:
+ *   pk:<credentialId>  { id, jwk, alg, count, name, created, used }
+ *   s:<sha256(token)>  { pk, expires }
+ *   c:<challenge>      { kind, expires, code }
+ *   code               { hash, expires, tries }
+ *   user               WebAuthn user handle
+ */
+export class RelayAuth {
   constructor(storage, relay) {
     this.storage = storage;
-    this.relay = relay; // notify(msg) and closeTerminals(sessionKey?)
-    this.hits = new Map();
+    this.relay = relay;
+    this.rateLimits = new Map();
   }
 
-  // The signed-in session behind the request, or null.
-  async session(req) {
-    const token = readCookie(req);
-    if (!token) return null;
-    const key = `s:${await sha256hex(token)}`;
-    const s = await this.storage.get(key);
-    return s && s.expires > Date.now() ? { key, ...s } : null;
+  async resolveSession(request) {
+    const token = readSessionCookie(request);
+    if (!token) {
+      return null;
+    }
+
+    const key = `s:${await sha256Hex(token)}`;
+    const session = await this.storage.get(key);
+    if (!session || session.expires <= Date.now()) {
+      return null;
+    }
+    return { key, ...session };
   }
 
   async hasPasskeys() {
-    return (await this.storage.list({ prefix: "pk:", limit: 1 })).size > 0;
+    const entries = await this.storage.list({ prefix: "pk:", limit: 1 });
+    return entries.size > 0;
   }
 
-  async handle(req, url) {
+  async handleRequest(request, url) {
     if (url.pathname === "/_auth/passkey.js") {
-      return new Response(PASSKEY_JS, { headers: { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-cache" } });
+      return new Response(PASSKEY_CLIENT_JS, {
+        headers: {
+          "Content-Type": "text/javascript; charset=utf-8",
+          "Cache-Control": "no-cache",
+        },
+      });
     }
-    const session = await this.session(req);
-    if (req.method === "GET" && url.pathname === "/_auth/state") return json({ signedIn: !!session, online: this.relay.online() });
-    if (req.method === "GET" && url.pathname === "/_auth/passkeys") return session ? this.list(session) : signIn();
-    if (req.method !== "POST") return json({ error: "Not found" }, 404);
-    if (req.headers.get("Origin") !== url.origin) return json({ error: "Bad origin" }, 403);
-    if (this.limited(req)) return json({ error: "Too many tries. Wait a minute." }, 429);
-    const body = await req.json().catch(() => ({}));
-    const expect = { origin: url.origin, rpId: url.hostname };
+
+    const session = await this.resolveSession(request);
+
+    if (request.method === "GET" && url.pathname === "/_auth/state") {
+      return jsonResponse({ signedIn: Boolean(session), online: this.relay.isBoardOnline() });
+    }
+    if (request.method === "GET" && url.pathname === "/_auth/passkeys") {
+      return session ? this.listPasskeys(session) : unauthorizedResponse();
+    }
+    if (request.method !== "POST") {
+      return jsonResponse({ error: "Not found" }, 404);
+    }
+    if (request.headers.get("Origin") !== url.origin) {
+      return jsonResponse({ error: "Bad origin" }, 403);
+    }
+    if (this.isRateLimited(request)) {
+      return jsonResponse({ error: "Too many tries. Wait a minute." }, 429);
+    }
+
+    const body = await request.json().catch(() => ({}));
+    const expected = { origin: url.origin, rpId: url.hostname };
+
     try {
-      return await this.post(url.pathname, body, session, expect, req);
-    } catch (e) {
-      return json({ error: e.message || "Failed" }, 400);
+      return await this.dispatchPost(url.pathname, body, session, expected, request);
+    } catch (error) {
+      return jsonResponse({ error: error.message || "Failed" }, 400);
     }
   }
 
-  async post(path, body, session, expect, req) {
-    switch (path) {
-      case "/_auth/login/begin": return json({ challenge: await this.challenge("login"), rpId: expect.rpId, timeout: 120000 });
-      case "/_auth/login/finish": return this.login(body, expect);
-      case "/_auth/enroll/begin": return this.enrollBegin(body, session, expect);
-      case "/_auth/enroll/finish": return this.enrollFinish(body, session, expect, req);
-      case "/_auth/logout": return this.logout(session);
-      case "/_auth/logout-all": return session ? this.logoutAll() : signIn();
-      case "/_auth/passkeys/remove": return session ? this.remove(body.id) : signIn();
-      case "/_auth/code": return session ? json({ ...(await this.newCode(10)), host: expect.rpId }) : signIn();
+  async dispatchPost(pathname, body, session, expected, request) {
+    switch (pathname) {
+      case "/_auth/login/begin":
+        return jsonResponse({
+          challenge: await this.issueChallenge("login"),
+          rpId: expected.rpId,
+          timeout: 120000,
+        });
+      case "/_auth/login/finish":
+        return this.finishLogin(body, expected);
+      case "/_auth/enroll/begin":
+        return this.beginEnrollment(body, session, expected);
+      case "/_auth/enroll/finish":
+        return this.finishEnrollment(body, session, expected, request);
+      case "/_auth/logout":
+        return this.logout(session);
+      case "/_auth/logout-all":
+        return session ? this.logoutAll() : unauthorizedResponse();
+      case "/_auth/passkeys/remove":
+        return session ? this.removePasskey(body.id) : unauthorizedResponse();
+      case "/_auth/code":
+        return session
+          ? jsonResponse({ ...(await this.createEnrollmentCode(10)), host: expected.rpId })
+          : unauthorizedResponse();
+      default:
+        return jsonResponse({ error: "Not found" }, 404);
     }
-    return json({ error: "Not found" }, 404);
   }
 
-  async login(body, expect) {
-    const c = await this.takeChallenge(body.clientDataJSON, "login");
-    const pk = await this.storage.get(`pk:${body.id}`);
-    if (!pk) throw new Error("This passkey was removed. Use another one.");
-    pk.count = await verifyAssertion(body, pk, { ...expect, challenge: c.challenge });
-    pk.used = Date.now();
-    await this.storage.put(`pk:${pk.id}`, pk);
-    await this.sweep();
-    return this.startSession(pk.id);
+  async finishLogin(body, expected) {
+    const challengeRecord = await this.consumeChallenge(body.clientDataJSON, "login");
+    const passkey = await this.storage.get(`pk:${body.id}`);
+    if (!passkey) {
+      throw new Error("This passkey was removed. Use another one.");
+    }
+
+    passkey.count = await verifyAssertion(body, passkey, {
+      ...expected,
+      challenge: challengeRecord.challenge,
+    });
+    passkey.used = Date.now();
+
+    await this.storage.put(`pk:${passkey.id}`, passkey);
+    await this.pruneExpiredRecords();
+    return this.createSessionResponse(passkey.id);
   }
 
-  // A signed-in browser adds a passkey on its own device. Anyone else needs a code.
-  async enrollBegin(body, session, expect) {
-    let code = null;
+  async beginEnrollment(body, session, expected) {
+    let codeHash = null;
     if (!session) {
-      const err = await this.checkCode(String(body.code || "").replace(/\D/g, ""));
-      if (err) return json({ error: err }, 401);
-      code = (await this.storage.get("code")).hash;
+      const normalizedCode = String(body.code || "").replace(/\D/g, "");
+      const codeError = await this.verifyEnrollmentCode(normalizedCode);
+      if (codeError) {
+        return jsonResponse({ error: codeError }, 401);
+      }
+      codeHash = (await this.storage.get("code")).hash;
     }
-    const exclude = [...(await this.storage.list({ prefix: "pk:" })).values()].map((pk) => ({ type: "public-key", id: pk.id }));
-    return json({
+
+    const existingPasskeys = [...(await this.storage.list({ prefix: "pk:" })).values()];
+    const excludeCredentials = existingPasskeys.map((passkey) => ({
+      type: "public-key",
+      id: passkey.id,
+    }));
+
+    return jsonResponse({
       publicKey: {
-        challenge: await this.challenge("enroll", code),
-        rp: { id: expect.rpId, name: "termlet" },
-        user: { id: await this.userHandle(), name: "termlet", displayName: "termlet" },
-        pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
+        challenge: await this.issueChallenge("enroll", codeHash),
+        rp: { id: expected.rpId, name: "termlet" },
+        user: { id: await this.getOrCreateUserHandle(), name: "termlet", displayName: "termlet" },
+        pubKeyCredParams: [
+          { type: "public-key", alg: -7 },
+          { type: "public-key", alg: -257 },
+        ],
         authenticatorSelection: { residentKey: "required", userVerification: "required" },
         attestation: "none",
-        excludeCredentials: exclude,
+        excludeCredentials,
         timeout: 120000,
       },
     });
   }
 
-  async enrollFinish(body, session, expect, req) {
-    const c = await this.takeChallenge(body.clientDataJSON, "enroll");
-    if (!c.code && !session) return signIn();
-    if (c.code && (await this.storage.get("code"))?.hash !== c.code) throw new Error("The code was used or expired. Get a new one.");
-    const key = await verifyRegistration(body, { ...expect, challenge: c.challenge });
-    const now = Date.now();
-    const pk = { ...key, name: deviceName(req.headers.get("User-Agent") || ""), created: now, used: now };
-    await this.storage.put(`pk:${pk.id}`, pk);
-    if (!c.code) return json({ name: pk.name });
-    await this.storage.delete("code");
-    this.relay.notify({ event: "enrolled", name: pk.name });
-    return this.startSession(pk.id);
-  }
-
-  async list(session) {
-    const all = [...(await this.storage.list({ prefix: "pk:" })).values()];
-    all.sort((a, b) => a.created - b.created);
-    return json(all.map((pk) => ({ id: pk.id, name: pk.name, created: pk.created, used: pk.used, current: pk.id === session.pk })));
-  }
-
-  // The last passkey stays: without one, only a reset on the board gets back in.
-  async remove(id) {
-    const all = await this.storage.list({ prefix: "pk:" });
-    if (!all.has(`pk:${id}`)) return json({ error: "No such passkey" }, 404);
-    if (all.size <= 1) return json({ error: "Keep at least one passkey" }, 400);
-    await this.storage.delete(`pk:${id}`);
-    for (const [key, s] of await this.storage.list({ prefix: "s:" })) {
-      if (s.pk !== id) continue;
-      await this.storage.delete(key);
-      this.relay.closeTerminals(key);
+  async finishEnrollment(body, session, expected, request) {
+    const challengeRecord = await this.consumeChallenge(body.clientDataJSON, "enroll");
+    if (!challengeRecord.code && !session) {
+      return unauthorizedResponse();
     }
-    return json({});
+
+    if (challengeRecord.code) {
+      const currentCode = await this.storage.get("code");
+      if (!currentCode || currentCode.hash !== challengeRecord.code) {
+        throw new Error("The code was used or expired. Get a new one.");
+      }
+    }
+
+    const verifiedKey = await verifyRegistration(body, {
+      ...expected,
+      challenge: challengeRecord.challenge,
+    });
+
+    const now = Date.now();
+    const passkey = {
+      ...verifiedKey,
+      name: inferDeviceName(request.headers.get("User-Agent") || ""),
+      created: now,
+      used: now,
+    };
+
+    await this.storage.put(`pk:${passkey.id}`, passkey);
+
+    if (!challengeRecord.code) {
+      return jsonResponse({ name: passkey.name });
+    }
+
+    await this.storage.delete("code");
+    this.relay.notifyBoard({ event: "enrolled", name: passkey.name });
+    return this.createSessionResponse(passkey.id);
+  }
+
+  async listPasskeys(session) {
+    const passkeys = [...(await this.storage.list({ prefix: "pk:" })).values()];
+    passkeys.sort((left, right) => left.created - right.created);
+
+    return jsonResponse(
+      passkeys.map((passkey) => ({
+        id: passkey.id,
+        name: passkey.name,
+        created: passkey.created,
+        used: passkey.used,
+        current: passkey.id === session.pk,
+      })),
+    );
+  }
+
+  async removePasskey(credentialId) {
+    const allPasskeys = await this.storage.list({ prefix: "pk:" });
+    if (!allPasskeys.has(`pk:${credentialId}`)) {
+      return jsonResponse({ error: "No such passkey" }, 404);
+    }
+    // Always preserve at least one passkey so the owner is not locked out remotely.
+    if (allPasskeys.size <= 1) {
+      return jsonResponse({ error: "Keep at least one passkey" }, 400);
+    }
+
+    await this.storage.delete(`pk:${credentialId}`);
+    for (const [sessionKey, sessionRecord] of await this.storage.list({ prefix: "s:" })) {
+      if (sessionRecord.pk !== credentialId) {
+        continue;
+      }
+      await this.storage.delete(sessionKey);
+      this.relay.closeTerminals(sessionKey);
+    }
+
+    return jsonResponse({});
   }
 
   async logout(session) {
@@ -140,107 +248,152 @@ export class Auth {
       await this.storage.delete(session.key);
       this.relay.closeTerminals(session.key);
     }
-    return json({}, 200, { "Set-Cookie": `${COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0` });
+    return jsonResponse({}, 200, { "Set-Cookie": buildClearCookieHeader() });
   }
 
   async logoutAll() {
-    await this.storage.delete([...(await this.storage.list({ prefix: "s:" })).keys()]);
+    const sessionKeys = [...(await this.storage.list({ prefix: "s:" })).keys()];
+    await this.storage.delete(sessionKeys);
     this.relay.closeTerminals();
-    return json({}, 200, { "Set-Cookie": `${COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0` });
+    return jsonResponse({}, 200, { "Set-Cookie": buildClearCookieHeader() });
   }
 
-  // A 6-digit code that lets one new device add a passkey. A new code replaces the old one.
-  async newCode(minutes) {
-    const n = crypto.getRandomValues(new Uint32Array(1))[0] % 1e6;
-    const code = String(n).padStart(6, "0");
-    await this.storage.put("code", { hash: await sha256hex(code), expires: Date.now() + minutes * 60e3, tries: 0 });
-    return { code, ttl: minutes * 60 };
+  async createEnrollmentCode(validMinutes) {
+    const randomValue = crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000;
+    const code = String(randomValue).padStart(6, "0");
+
+    await this.storage.put("code", {
+      hash: await sha256Hex(code),
+      expires: Date.now() + validMinutes * 60 * 1000,
+      tries: 0,
+    });
+    return { code, ttl: validMinutes * 60 };
   }
 
-  async checkCode(code) {
-    const c = await this.storage.get("code");
-    if (!c || c.expires < Date.now() || c.tries >= CODE_TRIES) return "The code expired. Get a new one on termlet.";
-    if ((await sha256hex(code)) === c.hash) return null;
-    c.tries++;
-    await this.storage.put("code", c);
-    const left = CODE_TRIES - c.tries;
-    return left > 0 ? `Wrong code. ${left} ${left === 1 ? "try" : "tries"} left.` : "Wrong code. Get a new one on termlet.";
+  async verifyEnrollmentCode(candidateCode) {
+    const record = await this.storage.get("code");
+    if (!record || record.expires < Date.now() || record.tries >= MAX_CODE_ATTEMPTS) {
+      return "The code expired. Get a new one on termlet.";
+    }
+
+    if ((await sha256Hex(candidateCode)) === record.hash) {
+      return null;
+    }
+
+    record.tries += 1;
+    await this.storage.put("code", record);
+    const remaining = MAX_CODE_ATTEMPTS - record.tries;
+    if (remaining <= 0) {
+      return "Wrong code. Get a new one on termlet.";
+    }
+    return `Wrong code. ${remaining} ${remaining === 1 ? "try" : "tries"} left.`;
   }
 
-  // Forget every passkey and session: the board was set up again.
-  async reset() {
+  async resetAll() {
     await this.storage.deleteAll();
     this.relay.closeTerminals();
   }
 
-  async challenge(kind, code = null) {
-    const challenge = randomId();
-    await this.storage.put(`c:${challenge}`, { kind, code, expires: Date.now() + CHALLENGE_MS });
+  async issueChallenge(kind, codeHash = null) {
+    const challenge = randomToken();
+    await this.storage.put(`c:${challenge}`, {
+      kind,
+      code: codeHash,
+      expires: Date.now() + CHALLENGE_LIFETIME_MS,
+    });
     return challenge;
   }
 
-  async takeChallenge(clientDataJSON, kind) {
-    const challenge = challengeOf(clientDataJSON);
-    const c = await this.storage.get(`c:${challenge}`);
-    if (!c || c.kind !== kind || c.expires < Date.now()) throw new Error("The request expired. Try again.");
+  async consumeChallenge(clientDataJsonBase64, expectedKind) {
+    const challenge = extractChallenge(clientDataJsonBase64);
+    const record = await this.storage.get(`c:${challenge}`);
+    if (!record || record.kind !== expectedKind || record.expires < Date.now()) {
+      throw new Error("The request expired. Try again.");
+    }
+
     await this.storage.delete(`c:${challenge}`);
-    return { ...c, challenge };
+    return { ...record, challenge };
   }
 
-  async startSession(pk) {
-    const token = randomId();
-    await this.storage.put(`s:${await sha256hex(token)}`, { pk, expires: Date.now() + SESSION_MS });
-    return json({}, 200, { "Set-Cookie": `${COOKIE}=${token}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${SESSION_MS / 1000}` });
+  async createSessionResponse(passkeyId) {
+    const token = randomToken();
+    await this.storage.put(`s:${await sha256Hex(token)}`, {
+      pk: passkeyId,
+      expires: Date.now() + SESSION_LIFETIME_MS,
+    });
+
+    const maxAgeSeconds = SESSION_LIFETIME_MS / 1000;
+    return jsonResponse({}, 200, {
+      "Set-Cookie": `${SESSION_COOKIE_NAME}=${token}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}`,
+    });
   }
 
-  async userHandle() {
-    let id = await this.storage.get("user");
-    if (!id) await this.storage.put("user", (id = randomId(16)));
-    return id;
+  async getOrCreateUserHandle() {
+    let handle = await this.storage.get("user");
+    if (!handle) {
+      handle = randomToken(16);
+      await this.storage.put("user", handle);
+    }
+    return handle;
   }
 
-  // Drop expired challenges and sessions.
-  async sweep() {
+  async pruneExpiredRecords() {
     const now = Date.now();
     for (const prefix of ["c:", "s:"]) {
-      const old = [...(await this.storage.list({ prefix }))].filter(([, v]) => v.expires < now).map(([k]) => k);
-      if (old.length) await this.storage.delete(old);
+      const entries = await this.storage.list({ prefix });
+      const expiredKeys = [...entries].filter(([, value]) => value.expires < now).map(([key]) => key);
+      if (expiredKeys.length > 0) {
+        await this.storage.delete(expiredKeys);
+      }
     }
   }
 
-  // In memory, so it resets when the object sleeps. Enough to slow down guessing.
-  limited(req) {
-    const ip = req.headers.get("CF-Connecting-IP") || "local";
+  isRateLimited(request) {
+    const clientIp = request.headers.get("CF-Connecting-IP") || "local";
     const now = Date.now();
-    const hit = this.hits.get(ip);
-    if (!hit || hit.reset < now) {
-      if (this.hits.size > 1000) this.hits.clear();
-      this.hits.set(ip, { n: 1, reset: now + 60e3 });
+    const bucket = this.rateLimits.get(clientIp);
+
+    if (!bucket || bucket.resetAt < now) {
+      if (this.rateLimits.size > 1000) {
+        this.rateLimits.clear();
+      }
+      this.rateLimits.set(clientIp, { count: 1, resetAt: now + 60_000 });
       return false;
     }
-    return ++hit.n > RATE_LIMIT;
+
+    bucket.count += 1;
+    return bucket.count > RATE_LIMIT_PER_MINUTE;
   }
 }
 
-function readCookie(req) {
-  const m = (req.headers.get("Cookie") || "").match(new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]+)`));
-  return m ? m[1] : null;
+function readSessionCookie(request) {
+  const header = request.headers.get("Cookie") || "";
+  const match = header.match(new RegExp(`(?:^|;\\s*)${SESSION_COOKIE_NAME}=([^;]+)`));
+  return match ? match[1] : null;
 }
 
-function deviceName(ua) {
-  if (/iPhone/.test(ua)) return "iPhone";
-  if (/iPad/.test(ua)) return "iPad";
-  if (/Android/.test(ua)) return "Android phone";
-  if (/CrOS/.test(ua)) return "Chromebook";
-  if (/Mac OS X|Macintosh/.test(ua)) return "Mac";
-  if (/Windows/.test(ua)) return "Windows PC";
-  if (/Linux/.test(ua)) return "Linux PC";
+function buildClearCookieHeader() {
+  return `${SESSION_COOKIE_NAME}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0`;
+}
+
+function inferDeviceName(userAgent) {
+  if (/iPhone/.test(userAgent)) return "iPhone";
+  if (/iPad/.test(userAgent)) return "iPad";
+  if (/Android/.test(userAgent)) return "Android phone";
+  if (/CrOS/.test(userAgent)) return "Chromebook";
+  if (/Mac OS X|Macintosh/.test(userAgent)) return "Mac";
+  if (/Windows/.test(userAgent)) return "Windows PC";
+  if (/Linux/.test(userAgent)) return "Linux PC";
   return "Passkey";
 }
 
-const signIn = () => json({ error: "Sign in first" }, 401);
-
-export function json(body, status = 200, headers = {}) {
-  return Response.json(body, { status, headers: { "Cache-Control": "no-store", ...headers } });
+function unauthorizedResponse() {
+  return jsonResponse({ error: "Sign in first" }, 401);
 }
 
+export function jsonResponse(body, status = 200, extraHeaders = {}) {
+  return Response.json(body, {
+    status,
+    headers: { "Cache-Control": "no-store", ...extraHeaders },
+  });
+}
