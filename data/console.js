@@ -66,13 +66,15 @@ function formatUptime(totalSeconds) {
 class TerminalConsole {
   constructor() {
     const isNarrowScreen = matchMedia("(max-width: 640px)").matches;
+    const termBackground =
+      getComputedStyle(document.documentElement).getPropertyValue("--term").trim() || "#141416";
     this.term = new window.Terminal({
       cursorBlink: true,
       fontSize: isNarrowScreen ? 12 : 14,
       fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--mono"),
       scrollback: 5000,
       theme: {
-        background: getComputedStyle(document.body).backgroundColor,
+        background: termBackground,
         selectionBackground: "rgba(255,255,255,.22)",
       },
     });
@@ -90,6 +92,11 @@ class TerminalConsole {
     this.bindTerminalEvents();
     this.bindTouchBar();
     addEventListener("resize", () => this.fitAddon.fit());
+    matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+      const nextBackground =
+        getComputedStyle(document.documentElement).getPropertyValue("--term").trim() || "#141416";
+      this.term.options.theme = { ...this.term.options.theme, background: nextBackground };
+    });
   }
 
   connect() {
@@ -110,7 +117,11 @@ class TerminalConsole {
 
     this.socket.onmessage = (event) => {
       if (typeof event.data === "string") {
-        this.status.handleStatusMessage(JSON.parse(event.data));
+        try {
+          this.status.handleStatusMessage(JSON.parse(event.data));
+        } catch {
+          // Ignore malformed control messages.
+        }
       } else {
         this.term.write(new Uint8Array(event.data));
       }
@@ -260,8 +271,14 @@ class StatusController {
     if (!this.isOnline) {
       return;
     }
+    const now = performance.now();
+    for (const [sequence, sentAt] of this.pendingPings) {
+      if (now - sentAt > 30000) {
+        this.pendingPings.delete(sequence);
+      }
+    }
     this.pingSequence += 1;
-    this.pendingPings.set(this.pingSequence, performance.now());
+    this.pendingPings.set(this.pingSequence, now);
     this.console.sendControl(`p${this.pingSequence}`);
   }
 
@@ -272,10 +289,14 @@ class StatusController {
       this.rttsMs = [...this.rttsMs, Math.round(performance.now() - sentAt)].slice(-30);
     }
 
+    const wasTargetOnline = TargetModel.isOnline(this.info);
     if (!this.info) {
       AccountClient.init(info.mode);
     }
     this.info = info;
+    if (!wasTargetOnline && TargetModel.isOnline(info)) {
+      this.console.sendTerminalSize();
+    }
     if (info.act) {
       this.handleActionFeedback(info);
     }

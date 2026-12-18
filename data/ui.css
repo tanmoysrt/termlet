@@ -161,6 +161,7 @@ p { margin: 0; }
 }
 .kv .v .trunc { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .kv .act { width: 32px; flex: none; display: grid; place-items: center; margin: 0 -8px 0 -4px; }
+.kv .act:empty { display: none; }
 .kv .warn { color: var(--warn); }
 .kv .warn polyline { stroke: var(--warn); }
 

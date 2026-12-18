@@ -9,6 +9,7 @@ import {
 } from "./ui.js";
 
 const byId = (id) => document.getElementById(id);
+const getPasskey = () => (typeof Passkey !== "undefined" ? Passkey : window.Passkey);
 
 /**
  * Abstracts authentication endpoints across Home mode (/api/*) and Anywhere mode (/_auth/*).
@@ -27,7 +28,7 @@ export const AccountClient = {
       return postForm(`/api/${actionPath}`, data);
     }
     await this.readyPromise;
-    return window.Passkey.post(`/_auth/${actionPath}`, data);
+    return getPasskey().post(`/_auth/${actionPath}`, data);
   },
 
   async listPasskeys() {
@@ -128,7 +129,7 @@ export class WifiChangeView extends MenuPage {
     this.networkList.showScanning();
 
     const includeCurrent = (result) => {
-      if (result.networks.some((network) => network.ssid === this.currentSsid)) {
+      if (!this.currentSsid || result.networks.some((network) => network.ssid === this.currentSsid)) {
         return result.networks;
       }
       return [
@@ -256,14 +257,14 @@ export class PasskeysView extends MenuPage {
     this.setNote("");
     try {
       await AccountClient.readyPromise;
-      const result = await window.Passkey.add();
+      const result = await getPasskey().add();
       if (result.status !== 200) {
         this.setNote(escapeHtml(result.error || "Could not add the passkey"), true);
         return;
       }
       this.loadPasskeys();
     } catch (error) {
-      this.setNote(escapeHtml(window.Passkey.message(error)), true);
+      this.setNote(escapeHtml(getPasskey().message(error)), true);
     }
   }
 }

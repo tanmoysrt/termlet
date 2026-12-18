@@ -368,7 +368,7 @@ class SetupWizard {
         <button class="btn primary" id="go">Continue</button>
       </div>`;
 
-    let selectedId = state.accounts[0].id;
+    let selectedId = state.accounts[0]?.id || "";
     const updateSelection = () => {
       root
         .querySelectorAll("[data-id]")
@@ -575,10 +575,14 @@ class SetupWizard {
     }
 
     await loadScriptOnce("vendor/qrcode-1.4.4.js");
+    const qrElement = byId("qr");
+    if (!qrElement) {
+      return;
+    }
     const qr = window.qrcode(0, "L");
     qr.addData(enrollUrl);
     qr.make();
-    byId("qr").outerHTML = qr
+    qrElement.outerHTML = qr
       .createSvgTag({ cellSize: 3, margin: 0, scalable: true })
       .replace("<svg ", '<svg class="qr" ');
   }

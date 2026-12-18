@@ -28,10 +28,10 @@ export const TargetModel = {
   parseCards(statusInfo) {
     return TargetModel.of(statusInfo)
       .cards.split(",")
-      .filter(Boolean)
+      .filter((entry) => /^(wired|wifi)-[0-9a-f]{12}$/i.test(entry))
       .map((entry) => {
         const [kind, rawMac] = entry.split("-");
-        return { kind, mac: rawMac.match(/../g).join(":") };
+        return { kind: kind.toLowerCase(), mac: rawMac.toLowerCase().match(/../g).join(":") };
       });
   },
 
