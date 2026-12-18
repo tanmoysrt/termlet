@@ -1,0 +1,327 @@
+// Real Web Serial firmware flasher for ESP8266 and ESP32 using esptool-js.
+import { ESPLoader, Transport } from 'https://esm.sh/esptool-js@0.5.7'
+
+const SITE_URL = 'termlet.tanmoysarkar.me/#flash'
+const SETUP_GUIDE_URL = 'https://github.com/tanmoysrt/termlet/blob/main/docs/setup.md'
+
+const DEFAULT_MANIFEST = {
+  version: 'v1.0',
+  date: 'Latest',
+  chips: {
+    esp8266: {
+      name: 'ESP8266',
+      price: '$3',
+      board: 'Wemos D1 mini, NodeMCU',
+      size: '707 KB',
+      baudrate: 460800,
+      bin: 'termlet-esp8266.bin',
+      mergedPath: 'firmware/termlet-esp8266.bin',
+      parts: [
+        { address: 0x0, path: 'firmware/esp8266-app.bin' },
+        { address: 0x200000, path: 'firmware/esp8266-fs.bin.gz', gzip: true },
+      ],
+    },
+    esp32: {
+      name: 'ESP32',
+      price: '$5',
+      board: 'ESP32 DevKit V1',
+      size: '1.50 MB',
+      baudrate: 921600,
+      bin: 'termlet-esp32.bin',
+      mergedPath: 'firmware/termlet-esp32.bin',
+      parts: [
+        { address: 0x1000, path: 'firmware/esp32-bootloader.bin' },
+        { address: 0x8000, path: 'firmware/esp32-partitions.bin' },
+        { address: 0xe000, path: 'firmware/esp32-boot_app0.bin' },
+        { address: 0x10000, path: 'firmware/esp32-app.bin' },
+        { address: 0x390000, path: 'firmware/esp32-fs.bin.gz', gzip: true },
+      ],
+    },
+  },
+}
+
+const ICONS = {
+  usb: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v14M8 7l4-4 4 4M7 13v2a2 2 0 0 0 2 2h3m5-6v2a2 2 0 0 1-2 2h-3"/><circle cx="12" cy="19.5" r="1.5"/></svg>',
+  warn: '<svg viewBox="0 0 24 24" fill="none" stroke="#b45309" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>',
+  ok: '<svg viewBox="0 0 24 24" fill="none" stroke="#15a34a" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.8 2.8L16 10"/></svg>',
+  err: '<svg viewBox="0 0 24 24" fill="none" stroke="#d92d20" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/></svg>',
+}
+
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]))
+}
+
+function canFlash() {
+  return 'serial' in navigator && !/Android|iPhone|iPad/i.test(navigator.userAgent)
+}
+
+function esptoolCommand(c) {
+  return `esptool.py --chip ${c.name.toLowerCase()} --baud ${c.baudrate} write_flash 0x0 ${c.bin}`
+}
+
+async function fetchBinaryPart(part) {
+  const response = await fetch(part.path)
+  if (!response.ok) {
+    throw new Error(`Could not download ${part.path} (${response.status})`)
+  }
+  let bytes
+  if (part.gzip) {
+    if (typeof DecompressionStream !== 'function') {
+      throw new Error('This browser cannot decompress firmware images')
+    }
+    const stream = response.body.pipeThrough(new DecompressionStream('gzip'))
+    bytes = new Uint8Array(await new Response(stream).arrayBuffer())
+  } else {
+    bytes = new Uint8Array(await response.arrayBuffer())
+  }
+  return bytesToBinaryString(bytes)
+}
+
+function bytesToBinaryString(bytes) {
+  const chunks = []
+  const stride = 0x8000
+  for (let offset = 0; offset < bytes.length; offset += stride) {
+    chunks.push(String.fromCharCode.apply(null, bytes.subarray(offset, offset + stride)))
+  }
+  return chunks.join('')
+}
+
+function chipMatches(selectedKey, detectedName) {
+  const normalized = String(detectedName || '').toUpperCase()
+  if (selectedKey === 'esp8266') return normalized.includes('ESP8266')
+  if (selectedKey === 'esp32') return normalized === 'ESP32' || normalized.startsWith('ESP32-')
+  return true
+}
+
+function chipPicker(chips, selected) {
+  return `<div class="fl-chips" role="radiogroup" aria-label="Board">${Object.entries(chips).map(([key, c]) =>
+    `<button class="fl-chip" type="button" role="radio" aria-checked="${key === selected}" data-chip="${key}"><span><b>${escapeHtml(c.name)}</b><span class="num">${escapeHtml(c.price)} · ${escapeHtml(c.size)}</span></span><i></i></button>`).join('')}</div>`
+}
+
+const VIEWS = {
+  ready: (manifest, chip, { erase }) => {
+    const c = manifest.chips[chip]
+    return `${chipPicker(manifest.chips, chip)}
+      <div class="fl-rows">
+        <div class="fl-row"><span>Boards</span><span>${escapeHtml(c.board)}</span></div>
+        <div class="fl-row"><span>Release</span><span class="num">${escapeHtml(manifest.version)} · ${escapeHtml(manifest.date)}</span></div>
+        <div class="fl-row"><span>Erase saved Wi-Fi</span><button class="sw" type="button" role="switch" aria-checked="${erase}" data-erase aria-label="Erase saved Wi-Fi"></button></div>
+      </div>
+      <button class="btn primary" type="button" data-go>${ICONS.usb} Flash termlet</button>
+      <div class="fl-alt"><button type="button" data-cli>Use esptool instead</button><a class="link" href="${escapeHtml(c.mergedPath)}" download="${escapeHtml(c.bin)}">Download .bin</a></div>
+      <div class="fl-code" data-code hidden><code>${escapeHtml(esptoolCommand(c))}</code><button class="btn" type="button" data-copy="${escapeHtml(esptoolCommand(c))}">Copy</button></div>`
+  },
+  unsupported: (manifest, chip) => {
+    const c = manifest.chips[chip]
+    return `
+      <div class="fl-note">${ICONS.warn}<div><b>Continue on a computer</b><span>Flashing needs Chrome or Edge on a computer. Send yourself this link.</span></div></div>
+      <div class="fl-code fl-link"><code>${SITE_URL}</code><button class="btn" type="button" data-copy="https://${SITE_URL}">Copy link</button></div>
+      <details class="fl-more"><summary>Other install methods</summary>
+        ${chipPicker(manifest.chips, chip)}
+        <div class="fl-code"><code>${escapeHtml(esptoolCommand(c))}</code><button class="btn" type="button" data-copy="${escapeHtml(esptoolCommand(c))}">Copy</button></div>
+        <div class="fl-alt"><span></span><a class="link" href="${escapeHtml(c.mergedPath)}" download="${escapeHtml(c.bin)}">Download ${escapeHtml(c.bin)}</a></div>
+      </details>`
+  },
+  flashing: (manifest, chip, { pct = 0, log = '' }) => {
+    const c = manifest.chips[chip]
+    return `
+      <div class="fl-status"><span data-focus tabindex="-1"><i class="spin"></i>Writing termlet to your board</span><span class="num" data-pct>${pct} %</span></div>
+      <div class="bar"><i data-bar style="width:${pct}%"></i></div>
+      <div class="fl-log" data-log>${escapeHtml(log)}</div>
+      <div class="fl-alt"><span>Keep the USB cable connected</span><span class="num">${escapeHtml(c.size)}</span></div>`
+  },
+  done: () => `
+    <div class="fl-note">${ICONS.ok}<div><b data-focus tabindex="-1">termlet is on your board</b><span>Now set it up from your phone.</span></div></div>
+    <ol class="fl-steps">
+      <li>Plug it into your server<span>USB</span></li>
+      <li>Join its Wi-Fi<span>termlet-1.0</span></li>
+      <li>Follow the setup page</li>
+    </ol>
+    <div class="fl-alt"><button type="button" data-reset>Flash another board</button><a class="link" href="${SETUP_GUIDE_URL}" target="_blank" rel="noopener">Setup guide</a></div>`,
+  error: (manifest, chip, { errorDetail = '', log = '' }) => {
+    const c = manifest.chips[chip]
+    const head = log ? `${escapeHtml(log)}\n` : ''
+    return `
+      <div class="fl-note">${ICONS.err}<div><b data-focus tabindex="-1">Could not flash the board</b><span>Check the USB data cable. Close other serial tools. Then try again.</span></div></div>
+      <div class="fl-log">${head}<span class="bad">${escapeHtml(errorDetail || 'Failed to connect: no serial data received')}</span></div>
+      <div style="height:16px"></div>
+      <button class="btn primary" type="button" data-go>Try again</button>
+      <div class="fl-alt"><button type="button" data-cli>Use esptool instead</button><a class="link" href="${escapeHtml(c.mergedPath)}" download="${escapeHtml(c.bin)}">Download .bin</a></div>
+      <div class="fl-code" data-code hidden><code>${escapeHtml(esptoolCommand(c))}</code><button class="btn" type="button" data-copy="${escapeHtml(esptoolCommand(c))}">Copy</button></div>`
+  },
+}
+
+async function loadManifest() {
+  try {
+    const res = await fetch('firmware/manifest.json', { cache: 'no-cache' })
+    if (!res.ok) return DEFAULT_MANIFEST
+    const data = await res.json()
+    if (!data || !data.chips || !data.chips.esp8266 || !data.chips.esp32) return DEFAULT_MANIFEST
+    return data
+  } catch {
+    return DEFAULT_MANIFEST
+  }
+}
+
+async function initFlasher(root) {
+  let manifest = DEFAULT_MANIFEST
+  let chip = 'esp8266'
+  let erase = false
+  let state = canFlash() ? 'ready' : 'unsupported'
+  let logLines = []
+  let busy = false
+
+  const draw = (extra = {}) => {
+    root.innerHTML = VIEWS[state](manifest, chip, { erase, log: logLines.slice(-6).join('\n'), ...extra })
+    root.dataset.state = state
+  }
+
+  const focusState = () => root.querySelector('[data-focus]')?.focus()
+
+  const appendLog = (line) => {
+    const cleaned = String(line || '').replace(/\r/g, '').trim()
+    if (!cleaned) return
+    logLines.push(cleaned)
+    if (logLines.length > 24) logLines.shift()
+    const logEl = root.querySelector('[data-log]')
+    if (logEl) logEl.textContent = logLines.slice(-6).join('\n')
+  }
+
+  const setProgress = (pct) => {
+    const clamped = Math.max(0, Math.min(100, Math.round(pct)))
+    const pctEl = root.querySelector('[data-pct]')
+    const barEl = root.querySelector('[data-bar]')
+    if (pctEl) pctEl.textContent = `${clamped} %`
+    if (barEl) barEl.style.width = `${clamped}%`
+  }
+
+  const flashBoard = async () => {
+    if (busy) return
+    const target = manifest.chips[chip]
+    let port
+    try {
+      port = await navigator.serial.requestPort()
+    } catch (err) {
+      if (err && err.name === 'NotFoundError') return
+      state = 'error'
+      draw({ errorDetail: err?.message || 'Could not open USB serial port' })
+      focusState()
+      return
+    }
+
+    busy = true
+    logLines = [`Downloading ${target.name} firmware`]
+    state = 'flashing'
+    draw({ pct: 0 })
+    focusState()
+
+    let transport
+    try {
+      const fileArray = []
+      for (const part of target.parts) {
+        const data = await fetchBinaryPart(part)
+        fileArray.push({ address: part.address, data })
+      }
+      const weights = fileArray.map((item) => Math.max(1, item.data.length))
+      const totalWeight = weights.reduce((sum, w) => sum + w, 0)
+      const partProgress = new Array(fileArray.length).fill(0)
+
+      appendLog(`Connecting to ${target.name} over USB serial`)
+      transport = new Transport(port, true)
+      const loader = new ESPLoader({
+        transport,
+        baudrate: target.baudrate,
+        romBaudrate: 115200,
+        terminal: {
+          clean: () => {},
+          writeLine: (line) => appendLog(line),
+          write: () => {},
+        },
+      })
+
+      const detectedChip = await loader.main()
+      appendLog(`Connected to ${detectedChip}`)
+      if (!chipMatches(chip, detectedChip)) {
+        throw new Error(`Found ${detectedChip}, but ${target.name} is selected. Switch the board and try again.`)
+      }
+
+      if (erase) {
+        appendLog('Erasing flash and saved Wi-Fi')
+      }
+
+      await loader.writeFlash({
+        fileArray,
+        flashSize: 'keep',
+        flashMode: 'keep',
+        flashFreq: 'keep',
+        eraseAll: erase,
+        compress: true,
+        reportProgress: (fileIndex, written, total) => {
+          partProgress[fileIndex] = total > 0 ? Math.min(1, written / total) : 1
+          const weighted = partProgress.reduce((sum, frac, idx) => sum + frac * weights[idx], 0)
+          setProgress((weighted / totalWeight) * 100)
+        },
+      })
+
+      setProgress(100)
+      appendLog('Resetting board')
+      await loader.after('hard_reset')
+      state = 'done'
+      draw()
+      focusState()
+    } catch (err) {
+      state = 'error'
+      draw({ errorDetail: err?.message || String(err) })
+      focusState()
+    } finally {
+      busy = false
+      if (transport) {
+        try { await transport.disconnect() } catch {}
+      } else if (port) {
+        try { await port.close() } catch {}
+      }
+    }
+  }
+
+  root.addEventListener('click', async (event) => {
+    const button = event.target.closest('button')
+    if (!button) return
+
+    if (button.dataset.chip) {
+      chip = button.dataset.chip
+      draw()
+      root.querySelector('.fl-more')?.setAttribute('open', '')
+      root.querySelector(`[data-chip=${chip}]`)?.focus({ preventScroll: true })
+    } else if ('erase' in button.dataset) {
+      erase = !erase
+      button.setAttribute('aria-checked', String(erase))
+    } else if ('go' in button.dataset) {
+      flashBoard()
+    } else if ('cli' in button.dataset) {
+      root.querySelector('[data-code]')?.toggleAttribute('hidden')
+    } else if ('reset' in button.dataset) {
+      state = canFlash() ? 'ready' : 'unsupported'
+      logLines = []
+      draw()
+      root.querySelector(`[data-chip=${chip}]`)?.focus()
+    } else if (button.dataset.copy) {
+      const original = button.textContent
+      try {
+        await navigator.clipboard.writeText(button.dataset.copy)
+        button.textContent = 'Copied'
+        setTimeout(() => { button.textContent = original }, 1500)
+      } catch {
+        button.textContent = 'Copy failed'
+        setTimeout(() => { button.textContent = original }, 1500)
+      }
+    }
+  })
+
+  draw()
+  manifest = await loadManifest()
+  const releaseFooter = document.querySelector('[data-release-footer]')
+  if (releaseFooter && manifest.version) releaseFooter.textContent = manifest.version
+  if (state === 'ready' || state === 'unsupported') draw()
+}
+
+document.querySelectorAll('[data-flasher]').forEach(initFlasher)

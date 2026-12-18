@@ -1,0 +1,76 @@
+/* Flasher */
+.fl { --fl-pad: 20px; }
+.fl-chips { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.fl-chip { display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--panel); cursor: pointer; font: inherit; color: inherit; }
+.fl-chip b { display: block; font-weight: 600; font-size: 14px; }
+.fl-chip span { color: var(--muted); font-size: 13px; }
+.fl-chip i { width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid #c9cfda; flex: none; }
+.fl-chip[aria-checked=true] { border-color: var(--blue); background: #f7f9ff; }
+.fl-chip[aria-checked=true] i { border: 5px solid var(--blue); }
+.fl-rows { margin: 12px 0 16px; }
+.fl-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; border-bottom: 1px solid var(--line-soft); font-size: 14px; }
+.fl-row > span:first-child { color: var(--muted); }
+.fl-row > span:last-child { text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sw { width: 32px; height: 18px; border-radius: var(--r-pill); background: #d8dde6; position: relative; cursor: pointer; border: 0; flex: none; }
+.sw::after { content: ''; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: var(--r-pill); background: #fff; transition: transform .15s; }
+.sw[aria-checked=true] { background: var(--blue); }
+.sw[aria-checked=true]::after { transform: translateX(14px); }
+.fl .btn.primary { width: 100%; height: 44px; }
+.fl-alt { display: flex; justify-content: space-between; margin-top: 12px; font-size: 13px; }
+.fl-alt button { border: 0; background: none; padding: 0; font: inherit; color: var(--muted); cursor: pointer; }
+.fl-code { display: flex; align-items: center; gap: 8px; margin-top: 12px; padding: 8px 8px 8px 12px; border-radius: var(--r-sm); background: #f3f5f9; font: 12px/1.5 var(--mono); color: #334155; }
+.fl-code code { flex: 1; overflow-x: auto; white-space: nowrap; }
+.fl-code .btn { height: 28px; padding: 0 10px; font-size: 12px; }
+.fl-note { display: flex; gap: 10px; align-items: flex-start; padding: 12px 0 4px; font-size: 14px; }
+.fl-note svg { width: 18px; height: 18px; flex: none; margin-top: 2px; }
+.fl-note b { display: block; font-weight: 600; }
+.fl-note span { color: var(--muted); }
+.fl-status { display: flex; justify-content: space-between; align-items: center; margin: 16px 0 8px; font-size: 14px; font-weight: 500; }
+.fl-status .num { color: var(--muted); font-weight: 400; }
+.spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--blue-soft); border-top-color: var(--blue); display: inline-block; vertical-align: -2px; margin-right: 8px; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.bar { height: 6px; border-radius: var(--r-pill); background: var(--line-soft); overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--blue); border-radius: var(--r-pill); transition: width .3s; }
+.fl-log { margin-top: 14px; padding: 12px 14px; border-radius: var(--r-sm); background: #f3f5f9; font: 12px/1.7 var(--mono); color: #475569; white-space: pre-wrap; overflow-wrap: anywhere; }
+.fl-log .bad { color: var(--err); }
+.fl-steps { margin: 8px 0 16px; padding: 0; list-style: none; counter-reset: s; }
+.fl-steps li { counter-increment: s; display: flex; align-items: center; gap: 12px; min-height: 44px; border-bottom: 1px solid var(--line-soft); font-size: 14px; }
+.fl-steps li::before { content: counter(s); width: 22px; height: 22px; border-radius: var(--r-sm); background: var(--blue-soft); color: var(--blue-ink); font: 600 12px/22px var(--sans); text-align: center; flex: none; }
+.fl-steps li span { margin-left: auto; color: var(--muted); font-family: var(--mono); font-size: 13px; }
+
+.fl-code[hidden] { display: none; }
+.fl .spin { border-color: var(--blue-soft); border-top-color: var(--blue); margin-right: 8px; vertical-align: -2px; }
+
+/* Board drawings */
+.board { display: block; width: 100%; height: auto; overflow: visible; fill: none; stroke: var(--blue); stroke-width: 1.2; stroke-linejoin: round; }
+.board .pcb { fill: #fff; }
+.board .shield { fill: var(--blue-soft); }
+.board .holes circle, .board .usb { fill: #fff; }
+.board .thin { stroke-width: 1; opacity: .7; }
+.board text { fill: var(--blue-ink); stroke: none; font: 500 12px var(--mono); text-anchor: middle; }
+.board text.small { font-size: 8.5px; fill: var(--muted); }
+.board .dim { stroke: var(--faint); stroke-width: .8; }
+.board .dim text { fill: var(--muted); font-size: 10px; }
+
+.board .led { fill: var(--blue); stroke: none; animation: led 2.4s ease-in-out infinite; }
+@keyframes led { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
+.drawing .board > g:first-of-type :is(rect, path, circle):not(.led) { stroke-dasharray: 1; stroke-dashoffset: 1; animation: draw 1.8s var(--ease) forwards; }
+.drawing .board > g:first-of-type :is(.pcb, .shield) { fill-opacity: 0; animation: draw 1.8s var(--ease) forwards, fill .6s 1.2s forwards; }
+.drawing .board > g:first-of-type text { opacity: 0; animation: fade .6s 1.3s forwards; }
+@keyframes draw { to { stroke-dashoffset: 0; } }
+@keyframes fill { to { fill-opacity: 1; } }
+@keyframes fade { to { opacity: 1; } }
+
+.board .call path { stroke: var(--faint); stroke-width: .8; stroke-dasharray: 2 2; }
+.board .call circle { fill: var(--blue); stroke: #fff; stroke-width: 1.5; }
+.board text.co { font: 500 11px var(--sans); fill: var(--ink); }
+.board text.co.l { text-anchor: end; }
+.board text.co.r { text-anchor: start; }
+.drawing .call { opacity: 0; animation: fade .5s 1.5s forwards; }
+.drawing:not(.go) * { animation-play-state: paused !important; }
+.wire .node rect { rx: var(--r); }
+.fl-link .btn { height: 36px; }
+.fl-more { margin-top: 16px; border-top: 1px solid var(--line-soft); }
+.fl-more summary { min-height: 48px; font-size: 14px; color: var(--muted); }
+.fl-more[open] summary { margin-bottom: 4px; }
+.sw::before { content: ''; position: absolute; inset: -13px -6px; }
