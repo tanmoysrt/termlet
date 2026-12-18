@@ -1,16 +1,11 @@
 # termlet Architecture
 
-termlet turns an ESP8266 or ESP32 board into a USB serial console server with a browser UI. It has
-four components:
+termlet turns an ESP8266 or ESP32 board into a USB serial console server with a browser UI. It has four components:
 
-1. **ESP8266 / ESP32 firmware** (`termlet.ino`, `src/`) — owns Wi-Fi, UART0, local HTTP/WebSocket
-   serving, Cloudflare Worker deployment, and the outbound relay tunnel.
-2. **Browser web UI** (`data/`) — gzipped static assets served from LittleFS using native ES
-   modules and vendored `xterm.js` / `qrcode.js`.
-3. **Cloudflare Worker relay** (`relay/`) — single-board Durable Object handling passkey
-   authentication and multiplexing browser traffic over one outbound WSS connection.
-4. **Target serial bridge** (`target/`) — Python daemon on the controlled Linux host bridging the
-   USB serial port to a PTY for `agetty`.
+1. **ESP8266 / ESP32 firmware** (`termlet.ino`, `src/`): owns Wi-Fi, UART0, local HTTP/WebSocket serving, Cloudflare Worker deployment, and the outbound relay tunnel.
+2. **Browser web UI** (`data/`): gzipped static assets served from LittleFS using native ES modules and vendored `xterm.js` and `qrcode.js`.
+3. **Cloudflare Worker relay** (`relay/`): single-board Durable Object handling passkey authentication and multiplexing browser traffic over one outbound WSS connection.
+4. **Target serial bridge** (`target/`): Python daemon on the controlled Linux host bridging the USB serial port to a PTY for `agetty`.
 
 ---
 
@@ -59,17 +54,12 @@ src/
 
 ### Cooperative Execution Model
 
-All modules run cooperatively from `loop()` so the same single-threaded code fits comfortably in
-ESP8266's 80 KB DRAM and runs with zero lock contention on ESP32:
+All modules run cooperatively from `loop()` so the same single-threaded code fits in ESP8266 80 KB DRAM and runs with zero lock contention on ESP32:
 
-- **`SerialBridge`** drains up to 4 KB bursts per tick with an 8 ms coalesce window and sends
-  in-band `pause`/`resume` flow control to `target/console` when the UART RX buffer fills.
-- **`WsClient`** batches outgoing frames into 4 KB TLS writes so BearSSL on ESP8266 pays one WAN
-  RTT per 4 KB instead of per 512 B.
-- **`Tunnel`** multiplexes up to 4 concurrent HTTP responses incrementally from LittleFS alongside
-  live terminal streams, with a 25 s timeout for stalled streams.
-- **`RelayDeployer`** and **`LanScanner`** advance one step/batch per tick so HTTP and terminal I/O
-  stay responsive.
+- **`SerialBridge`** drains up to 4 KB bursts per tick with an 8 ms coalesce window. It sends in-band `pause` and `resume` control messages to `target/console` when the UART RX buffer fills.
+- **`WsClient`** batches outgoing frames into 4 KB TLS writes. BearSSL on ESP8266 then pays one WAN RTT per 4 KB instead of per 512 B.
+- **`Tunnel`** multiplexes up to 4 concurrent HTTP responses incrementally from LittleFS alongside live terminal streams, with a 25 s timeout for stalled streams.
+- **`RelayDeployer`** and **`LanScanner`** advance one step or batch per tick so HTTP and terminal I/O stay responsive.
 
 UART0 is wired directly to the target's console. Firmware code must never write debug logs to `Serial`.
 
@@ -92,10 +82,7 @@ ESC _ termlet ; <command> [; <arg> ...] ESC \
 | Board -> Target | `resize;<rows>;<cols>` | Update PTY window size via `TIOCSWINSZ`. |
 | Board -> Target | `sysrq;reboot` / `sysrq;off` | Write `s`, `u`, `b`/`o` to `/proc/sysrq-trigger` (1 s apart). |
 
-Both endpoints strip valid frames from console output and hold partial marker prefixes briefly
-(30 ms on ESP32, 50 ms on target) before flushing lone `ESC` bytes as normal terminal traffic.
-`target/console` rewrites any PTY output containing `\x1b_termlet;` to `\x1b_termlex;` so target
-programs cannot spoof board heartbeats.
+Both endpoints strip valid frames from console output. They hold partial marker prefixes briefly (30 ms on the board, 50 ms on the target) before flushing lone `ESC` bytes as normal terminal traffic. `target/console` rewrites any PTY output containing `\x1b_termlet;` to `\x1b_termlex;` so target programs cannot spoof board heartbeats.
 
 ### 2. Relay Multiplexing Protocol (Cloudflare Relay <-> ESP32)
 
@@ -110,7 +97,7 @@ Byte 0        Byte 1..2 (big-endian)    Byte 3..N (<= 1024 B)
 
 - **Stream IDs**: `0` = control JSON, `1..1023` = browser terminals, `1024..65535` = HTTP/1.1 streams.
 - **Frame types**: `1=HTTP_OPEN`, `2=DATA`, `3=CLOSE`, `4=TERM_OPEN`, `5=TERM_BIN`, `6=TERM_TEXT`, `7=CONTROL`.
-- **Streaming HTTP responses**: `Tunnel` dispatches HTTP requests in-process via `WebUi::prepareTunnelHttp()`, packing the response headers and initial LittleFS chunk into the first frame and streaming remaining bytes in 4 KB bursts.
+- **Streaming HTTP responses**: `Tunnel` dispatches HTTP requests in-process via `WebUi::prepareTunnelHttp()`. It packs the response headers and initial LittleFS chunk into the first frame, then streams remaining bytes in 4 KB bursts.
 
 ### 3. Browser Terminal WebSocket Protocol
 
@@ -122,6 +109,6 @@ Byte 0        Byte 1..2 (big-endian)    Byte 3..N (<= 1024 B)
 ## Security Model
 
 - **Setup mode**: The first browser requesting `GET /api/setup` receives an `HttpOnly; SameSite=Strict` claim cookie (`termlet_setup`). Other browsers see `"busy"` until 5 idle minutes elapse. The Cloudflare API token is held in RAM only and cleared as soon as deployment finishes or is cancelled.
-- **Home mode**: Passwords are stored as PBKDF2-HMAC-SHA256 (10,000 iterations, 16-byte random salt) in persistent storage (EEPROM on ESP8266, NVS on ESP32). Five failed attempts trigger exponential lockout (30 s doubling up to 1 hour). Sessions live in an 8-slot RAM ring buffer; rebooting invalidates all sessions.
+- **Home mode**: Passwords are stored as PBKDF2-HMAC-SHA256 (10,000 iterations, 16-byte random salt) in persistent storage (EEPROM on ESP8266, NVS on ESP32). Five failed attempts trigger exponential lockout (30 s doubling up to 1 hour). Sessions live in an 8-slot RAM ring buffer. Rebooting invalidates all sessions.
 - **Anywhere mode**: The board skips binding a local HTTP server and dispatches tunneled requests in-process. All internet traffic terminates at the Cloudflare Worker, which enforces WebAuthn passkeys (ES256/RS256 with required user verification) and `__Host-termlet` cookies (SHA-256 hashed in Durable Object storage). Only `/_board` (constant-time Bearer token check), `/_auth/*` (Origin-checked and IP rate-limited), and `/target.sh` bypass browser session checks.
 - **Recovery**: Holding `FLASH` / `BOOT` (GPIO 0) for 10 s clears mode, relay, and password fields from storage while preserving Wi-Fi credentials, then restarts into setup.

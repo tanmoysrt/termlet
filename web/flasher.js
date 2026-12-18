@@ -232,7 +232,7 @@ async function initFlasher(root) {
 
       if (detectedKey !== chip) {
         chip = detectedKey
-        appendLog(`Detected ${chipFamily} — switched to ${manifest.chips[chip].name} firmware`)
+        appendLog(`Detected ${chipFamily}, using ${manifest.chips[chip].name} firmware`)
       } else {
         appendLog(`Detected ${chipFamily}`)
       }
