@@ -7,7 +7,7 @@
 
 <p align="center"><b>A $3 remote Linux console over USB.</b></p>
 
-<p align="center"><a href="docs/setup.md">Setup guide</a> · <a href="#how-it-works">How it works</a> · <a href="#hardware">Hardware</a> · <a href="docs/architecture.md">Architecture</a></p>
+<p align="center"><a href="https://termlet.tanmoysarkar.me">termlet.tanmoysarkar.me</a> · <a href="docs/setup.md">Setup guide</a> · <a href="#how-it-works">How it works</a> · <a href="#hardware">Hardware</a> · <a href="docs/architecture.md">Architecture</a></p>
 
 <p align="center"><img src="https://img.shields.io/badge/ESP8266-~%243-16A34A?style=flat" alt="ESP8266 ~$3"> <img src="https://img.shields.io/badge/ESP32-~%245-18181B?style=flat" alt="ESP32 ~$5"> <img src="https://img.shields.io/badge/Relay-Cloudflare%20Workers-F38020?logo=cloudflare&logoColor=white" alt="Cloudflare Workers"> <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-71717A?style=flat" alt="MIT License"></a></p>
 
@@ -41,6 +41,8 @@ A small Python bridge on the Linux target connects the USB serial port to a PTY 
 | **ESP32** (DevKit CP2102 / CH340, 4 MB) | ~$5 | Same features, dual-core, 8 KB scrollback |
 
 ## Quick start
+
+Flash an ESP8266 or ESP32 directly from your browser at **[termlet.tanmoysarkar.me](https://termlet.tanmoysarkar.me/#flash)**, or build from source:
 
 ```bash
 ./flash.sh --all                 # Flash ESP8266 (default)
