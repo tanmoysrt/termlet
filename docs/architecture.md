@@ -1,10 +1,10 @@
 # termlet Architecture
 
-termlet turns an ESP32 board into a USB serial console server with a browser UI. It has four
-components:
+termlet turns an ESP8266 or ESP32 board into a USB serial console server with a browser UI. It has
+four components:
 
-1. **ESP32 firmware** (`termlet.ino`, `src/`) — owns Wi-Fi, UART0, local HTTP/WebSocket serving,
-   Cloudflare Worker deployment, and the outbound relay tunnel.
+1. **ESP8266 / ESP32 firmware** (`termlet.ino`, `src/`) — owns Wi-Fi, UART0, local HTTP/WebSocket
+   serving, Cloudflare Worker deployment, and the outbound relay tunnel.
 2. **Browser web UI** (`data/`) — gzipped static assets served from LittleFS using native ES
    modules and vendored `xterm.js` / `qrcode.js`.
 3. **Cloudflare Worker relay** (`relay/`) — single-board Durable Object handling passkey
@@ -22,31 +22,34 @@ Exactly one ingress path is active at boot, chosen in `termlet.ino`:
 |---|---|---|---|---|
 | **Setup** | `!settings.isSetupComplete()` | `0.0.0.0:80` + SoftAP (`termlet-1.0`) | None (tunnel only during passkey enrollment) | Exclusive `termlet_setup` claim cookie (5 min idle timeout) |
 | **Home** | `setupComplete && Home` | `0.0.0.0:80` + mDNS (`termlet.local`) | Local WebSocket on port `81` | Salted PBKDF2 password + `termlet` RAM session cookie |
-| **Anywhere** | `setupComplete && Anywhere` | `127.0.0.1:80` (loopback only) | Outbound WSS tunnel to Cloudflare Relay | WebAuthn passkeys + `__Host-termlet` cookie on Relay |
+| **Anywhere** | `setupComplete && Anywhere` | In-process dispatch via `WebUi::prepareTunnelHttp()` (no port 80 listener) | Outbound WSS tunnel to Cloudflare Relay | WebAuthn passkeys + `__Host-termlet` cookie on Relay |
 
 ---
 
 ## Firmware Module Layout
 
 ```
-termlet.ino                      Composition root (setup/loop + BOOT reset display)
+termlet.ino                      Composition root (setup/loop + reset button display)
 src/
   core/
-    Config.h                     Pins, ports, baud rate, NVS namespace, protocol markers
-    TlsBundle.h                  Embedded Mozilla root CA certificate bundle symbols
-    Json.{h,cpp}                 Zero-DOM JSON escaping and ObjectBuilder
+    Config.h                     Per-chip pins, buffer sizes, ports, baud rate, protocol markers
+    Platform.h                   ESP8266 / ESP32 SDK adapter (HTTP, TLS, SHA-256, RNG, heap)
+    TlsBundle.{h,cpp}            Cloudflare root CA bundle (BearSSL X509List / PEM)
+    Json.{h,cpp}                 Zero-DOM JSON escaping, ObjectBuilder, and StreamParser
     HttpCookies.{h,cpp}          Exact cookie header extraction
-    Settings.{h,cpp}             NVS persistence ("termlet" namespace)
-    ResetButton.{h,cpp}          10 s BOOT hold detector (GPIO 0)
+    Storage.{h,cpp}              CRC32-checked 512 B store (EEPROM on ESP8266, NVS on ESP32)
+    Settings.{h,cpp}             Typed board configuration backed by Storage
+    ResetButton.{h,cpp}          10 s FLASH/BOOT hold detector (GPIO 0)
   network/
-    WifiLink.{h,cpp}             Station link, captive-portal SoftAP, mDNS, modem sleep, TX power
-    LanScanner.{h,cpp}           Background ARP subnet sweep and Wake-on-LAN UDP broadcast
+    WifiLink.{h,cpp}             Station link, captive-portal SoftAP, mDNS, NTP, sleep, TX power
+    LanScanner.{h,cpp}           Cooperative ARP subnet sweep and Wake-on-LAN UDP broadcast
   console/
-    SerialBridge.{h,cpp}         UART0 I/O, 8 KB ring buffer, escape demux, port 81 WS server
+    SerialBridge.{h,cpp}         UART0 I/O, ring buffer, escape demux, flow control, port 81 WS
     Target.{h,cpp}               Target heartbeat state, NIC list, probe & SysRq commands
   relay/
-    CloudflareClient.{h,cpp}     Minimal HTTPS/1.0 client for api.cloudflare.com
-    RelayDeployer.{h,cpp}        Async Worker deployment state machine
+    CloudflareClient.{h,cpp}     Streaming HTTPS/1.0 client for api.cloudflare.com
+    RelayDeployer.{h,cpp}        Cooperative Worker deployment state machine
+    WsClient.{h,cpp}             RFC 6455 WSS client with 4 KB multi-frame batching
     Tunnel.{h,cpp}               Outbound WSS tunnel & HTTP/terminal stream multiplexer
   web/
     Auth.{h,cpp}                 PBKDF2-HMAC-SHA256, exponential lockout, RAM session table
@@ -54,23 +57,19 @@ src/
     SetupApi.{h,cpp}             Guided setup state machine and browser claim lock
 ```
 
-### FreeRTOS Tasks & Concurrency Model
+### Cooperative Execution Model
 
-| Task | Entry point | Stack | Responsibilities |
-|---|---|---|---|
-| `loopTask` | `loop()` | Core default | `WifiLink`, `WebUi`, `SerialBridge`, `SetupApi`, `ResetButton`, `Settings`, `Auth` |
-| `tunnel` | `Tunnel::runTask()` | 8 KB | Outbound WSS socket, loopback HTTP stream proxying, remote terminal streaming |
-| `deploy` | `RelayDeployer::runDeployment()` | 10 KB | Short-lived Cloudflare REST API calls during setup |
-| `lan-scan` | `LanScanner::runSweep()` | 4 KB | Short-lived batched lwIP ARP requests via `tcpip_api_call` |
+All modules run cooperatively from `loop()` so the same single-threaded code fits comfortably in
+ESP8266's 80 KB DRAM and runs with zero lock contention on ESP32:
 
-Cross-task synchronization boundaries:
-
-- **`SerialBridge::historyLock_`**: guards the 8 KB ring buffer read by `Tunnel` (`readHistory`) and written by `loopTask`.
-- **`Tunnel::outputBuffer_`**: lock-free FreeRTOS `StreamBufferHandle_t` (4 KB) passing serial output from `loopTask` to `tunnel`.
-- **`Target::lock_`**: guards target hostname, NIC list, and heartbeat timestamp shared between `loopTask` and `tunnel`.
-- **`Tunnel::setupLock_`**: guards setup enrollment state (`code`, `enrolledPasskey`, `resetConfirmed`).
-- **`RelayDeployer::lock_`** and **`LanScanner::lock_`**: guard shared task state polled by `WebUi` / `SetupApi`.
-- **`Settings`** and **`Auth`** are mutated only on `loopTask`; `WebUi::handleControlMessage()` only reads `Settings` and calls thread-safe `Target` / static `LanScanner` methods.
+- **`SerialBridge`** drains up to 4 KB bursts per tick with an 8 ms coalesce window and sends
+  in-band `pause`/`resume` flow control to `target/console` when the UART RX buffer fills.
+- **`WsClient`** batches outgoing frames into 4 KB TLS writes so BearSSL on ESP8266 pays one WAN
+  RTT per 4 KB instead of per 512 B.
+- **`Tunnel`** multiplexes up to 4 concurrent HTTP responses incrementally from LittleFS alongside
+  live terminal streams, with a 25 s timeout for stalled streams.
+- **`RelayDeployer`** and **`LanScanner`** advance one step/batch per tick so HTTP and terminal I/O
+  stay responsive.
 
 UART0 is wired directly to the target's console. Firmware code must never write debug logs to `Serial`.
 

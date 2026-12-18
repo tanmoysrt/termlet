@@ -1,12 +1,12 @@
 # termlet
 
-termlet gives you the console of a computer in a web browser. It is an ESP32 board on a USB cable, not a separate computer.
+termlet gives you the console of a computer in a web browser. It runs on a ~$3 ESP8266 or ~$5 ESP32 board on a USB cable, not a separate computer.
 
 Plug the board into a USB port of the computer that you want to control. This computer is called the target. The board shows the target's login prompt in a browser terminal, at home or from anywhere.
 
 ## What it does
 
-- **Terminal in the browser.** You sign in to the target as on a local screen. Several terminals can be open at the same time. A new terminal shows the last 8 KB of output.
+- **Terminal in the browser.** You sign in to the target as on a local screen. Several terminals can be open at the same time. A new terminal shows the last 2 KB (ESP8266) or 8 KB (ESP32) of output.
 - **Two ways to connect.**
   - *Home network only:* open `termlet.local` and sign in with a password.
   - *From anywhere:* open your own `workers.dev` address and sign in with a passkey. The board connects out to a relay on your Cloudflare account. You do not open ports on your router.
@@ -14,13 +14,13 @@ Plug the board into a USB port of the computer that you want to control. This co
 - **Restart and power off.** The target menu restarts or stops the target. Each action asks for a second tap.
 - **Wake-on-LAN.** Pick the target's network card, a device found on your network, or a MAC address. Then the Wake button turns on the target. This is off until you set it.
 - **Setup from a phone.** The board starts a Wi-Fi hotspot called `termlet-1.0`. The setup page joins your Wi-Fi network, creates the password or deploys the relay, and adds the first passkey.
-- **Reset.** Hold the BOOT button for 10 seconds to start setup again. Progress prints to open terminals before the board restarts.
+- **Reset.** Hold the FLASH (ESP8266) or BOOT (ESP32) button for 10 seconds to start setup again. Progress prints to open terminals before the board restarts.
 
 ## How it works
 
 ```
-browser ── Wi-Fi ──▶ ESP32 ── USB serial ──▶ target: bridge ──▶ login prompt
-browser ── HTTPS ──▶ Cloudflare relay ◀── WSS (board connects out) ── ESP32
+browser ── Wi-Fi ──▶ ESP8266 / ESP32 ── USB serial ──▶ target: bridge ──▶ login prompt
+browser ── HTTPS ──▶ Cloudflare relay ◀── WSS (board connects out) ── ESP8266 / ESP32
 ```
 
 1. On the target, a small bridge program owns the USB serial port. It gives a login prompt to the board.
@@ -55,31 +55,34 @@ For module boundaries, FreeRTOS tasks, wire protocols, and security internals, s
 
 ## Hardware
 
-An ESP32 dev board with a USB serial chip (CP2102 or CH340) and 4 MB of flash. The firmware uses about 1.36 MB of the 1.75 MB app slot and 64 KB of RAM. The web files use about 195 KB of the 384 KB file system.
+One firmware codebase supports both 4 MB boards:
 
-To keep the board cool, the radio sleeps between beacons while no terminal is open. The CPU runs at 160 MHz.
+- **ESP8266** (NodeMCU / Wemos D1 Mini, 4 MB flash, 160 MHz): ~505 KB flash (48%), ~39 KB static RAM (48%), 4M2M LittleFS (~203 KB used).
+- **ESP32** (DevKit CP2102 / CH340, 4 MB flash): custom partition table (`partitions.csv`), 8 KB scrollback buffer, LittleFS (~203 KB used).
+
+To keep the board cool, the radio sleeps between beacons while no terminal or HTTP transfer is active.
 
 ## Build
 
-Requirements: `arduino-cli` with the ESP32 core 4.0, Node.js (for `wrangler`) and `esptool`.
+Requirements: `arduino-cli` with `esp8266:esp8266` (3.1+) and/or `esp32:esp32` (4.0+), Node.js (for `wrangler`), and `esptool`.
 
 ```bash
-arduino-cli compile --upload -p /dev/ttyUSB0 .   # firmware, with partitions.csv
-./upload-fs.sh                                    # web files, relay.js and target.sh
+./flash.sh --all                 # ESP8266 (default): firmware + LittleFS
+./flash.sh --chip esp32 --all    # ESP32: firmware (partitions.csv) + LittleFS
 ```
 
-Stop the bridge on the target (`systemctl stop termlet-console`) before you flash, because it holds the serial port.
+`./flash.sh` automatically pauses and restarts `termlet-console.service` if it is running on the same machine, and also supports `--fs` and `--compile-only`.
 
 ## Repository layout
 
 | Path | Contents |
 |---|---|
 | `termlet.ino` | Composition root: mode selection and main loop |
-| `src/core/` | Hardware config, NVS settings, JSON builder, cookies, BOOT reset |
-| `src/network/` | Wi-Fi link, captive-portal hotspot, ARP LAN scanner, Wake-on-LAN |
-| `src/console/` | UART serial bridge, 8 KB history ring buffer, target heartbeat & SysRq |
-| `src/relay/` | Cloudflare REST client, async Worker deployer, outbound WSS tunnel |
-| `src/web/` | Password auth, HTTP server, guided setup API |
+| `src/core/` | Hardware config, ESP8266/ESP32 `Platform.h` adapter, persistent storage, streaming JSON, cookies, reset button |
+| `src/network/` | Wi-Fi link, captive-portal hotspot, cooperative ARP LAN scanner, Wake-on-LAN |
+| `src/console/` | UART serial bridge, history ring buffer, lossless flow control, target heartbeat & SysRq |
+| `src/relay/` | Cloudflare REST client, cooperative Worker deployer, batched WSS client & tunnel |
+| `src/web/` | Password auth (PBKDF2), HTTP server & in-process tunnel dispatch, guided setup API |
 | `data/` | Browser UI (ES modules, stylesheets, vendored xterm.js & qrcode.js) |
 | `relay/` | Cloudflare Worker relay: passkeys, sessions, HTTP/terminal multiplexing |
 | `target/` | Linux serial-to-PTY bridge, systemd units, SELinux policy, installer |
