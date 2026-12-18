@@ -8,6 +8,7 @@ In-band control frames use ESC _ termlet;COMMAND[;ARGS...] ESC \\:
   Board -> target:
     resize;ROWS;COLS  Update PTY window dimensions.
     ping              Immediately emit a hello heartbeat.
+    pause / resume    Lossless flow control when the board's UART RX buffer fills.
     sysrq;reboot|off  Sync filesystems, remount read-only, then reboot or power off.
   Target -> board:
     hi;HOST;CARDS     Periodic heartbeat with sanitized hostname and physical NIC MACs.
@@ -21,6 +22,7 @@ import glob
 import os
 import re
 import select
+import signal
 import socket
 import struct
 import sys
@@ -39,6 +41,8 @@ ESCAPED_MARKER = b"\x1b_termlex;"
 CONTROL_FRAME_RE = re.compile(rb"\x1b_termlet;([a-z]{1,16})((?:;[0-9a-z]{0,16}){0,4})\x1b\\")
 
 PARTIAL_FRAME_TIMEOUT_SECONDS = 0.05
+PAUSE_SAFETY_TIMEOUT_SECONDS = 2.0
+PTY_READ_CHUNK_BYTES = 512
 MAX_HELD_FRAME_BYTES = 64
 HELLO_INTERVAL_SECONDS = 5.0
 
@@ -61,6 +65,7 @@ class SerialPtyBridge:
 
         self.held_tail = b""
         self.next_hello_at = 0.0
+        self.paused_until = 0.0
         self.set_pty_size(24, 80)
 
     def run(self) -> None:
@@ -69,9 +74,13 @@ class SerialPtyBridge:
             if now >= self.next_hello_at:
                 self.send_hello()
 
+            paused = now < self.paused_until
+            wait_fds = [self.serial_fd] if paused else [self.serial_fd, self.pty_master_fd]
             wait_limit = PARTIAL_FRAME_TIMEOUT_SECONDS if self.held_tail else HELLO_INTERVAL_SECONDS
+            if paused:
+                wait_limit = min(wait_limit, max(self.paused_until - now, 0.01))
             timeout = min(wait_limit, max(self.next_hello_at - now, 0.0))
-            ready, _, _ = select.select([self.serial_fd, self.pty_master_fd], [], [], timeout)
+            ready, _, _ = select.select(wait_fds, [], [], timeout)
 
             if not ready and self.held_tail:
                 self.flush_held_tail()
@@ -99,6 +108,10 @@ class SerialPtyBridge:
             self.set_pty_size(int(args[0]), int(args[1]))
         elif command == b"ping":
             self.send_hello()
+        elif command == b"pause":
+            self.paused_until = time.monotonic() + PAUSE_SAFETY_TIMEOUT_SECONDS
+        elif command == b"resume":
+            self.paused_until = 0.0
         elif command == b"sysrq" and args and args[0] in SYSRQ_SEQUENCES:
             trigger_sysrq(SYSRQ_SEQUENCES[args[0]])
 
@@ -112,7 +125,7 @@ class SerialPtyBridge:
 
     def read_pty(self) -> bytes:
         try:
-            return os.read(self.pty_master_fd, 4096)
+            return os.read(self.pty_master_fd, PTY_READ_CHUNK_BYTES)
         except BlockingIOError:
             return b""
         except OSError as error:
@@ -232,12 +245,22 @@ def clamp_dimension(value: int) -> int:
     return max(1, min(value, 1000))
 
 
+def remove_symlink(link_path: str) -> None:
+    try:
+        os.unlink(link_path)
+    except FileNotFoundError:
+        pass
+
+
 def main() -> None:
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
         SerialPtyBridge().run()
     except OSError as error:
         print(f"termlet console: {error}", file=sys.stderr)
         sys.exit(1)
+    finally:
+        remove_symlink(PTY_SYMLINK_PATH)
 
 
 if __name__ == "__main__":
