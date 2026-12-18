@@ -2,8 +2,8 @@
 const pins = (xs, ys) => xs.flatMap((x) => ys.map((y) => `<circle cx="${x}" cy="${y}" r="3.6"/>`)).join('')
 const range = (from, step, count) => Array.from({ length: count }, (_, i) => from + i * step)
 
-// Callouts shown as numbers on phone: [callout index, x shift]. Antenna, LED, CP2102, USB.
-const NUMBERED = [[0, 0], [3, 0], [2, -16], [5, 0]]
+// Callouts shown as numbers on phone: [callout index, x shift, y shift]. Antenna, LED, CP2102, USB.
+const NUMBERED = [[0, -14, 0], [3, 0, 0], [2, -18, 0], [5, -24, 0]]
 
 const BOARDS = {
   esp8266: {
