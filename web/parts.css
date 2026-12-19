@@ -24,6 +24,7 @@
 .fl-link { align-items: center; }
 .fl-link code { padding: 0; }
 .fl-note { display: flex; gap: 10px; align-items: flex-start; padding: 12px 0 4px; font-size: 14px; }
+.fl > .fl-note:first-child { padding-top: 0; }
 .fl-note svg { width: 18px; height: 18px; flex: none; margin-top: 2px; }
 .fl-note b { display: block; font-weight: 600; }
 .fl-note span { color: var(--muted); }
@@ -43,35 +44,6 @@
 
 .fl-code[hidden] { display: none; }
 .fl .spin { border-color: var(--blue-soft); border-top-color: var(--blue); margin-right: 8px; vertical-align: -2px; }
-
-/* Board drawings */
-.board { display: block; width: 100%; height: auto; overflow: visible; fill: none; stroke: var(--blue); stroke-width: 1.2; stroke-linejoin: round; }
-.board .pcb { fill: #fff; }
-.board .shield { fill: var(--blue-soft); }
-.board .holes circle, .board .usb { fill: #fff; }
-.board .thin { stroke-width: 1; opacity: .7; }
-.board text { fill: var(--blue-ink); stroke: none; font: 500 12px var(--mono); text-anchor: middle; }
-.board text.small { font-size: 8.5px; fill: var(--muted); }
-.board .dim { stroke: var(--faint); stroke-width: .8; }
-.board .dim text { fill: var(--muted); font-size: 10px; }
-
-.board .led { fill: var(--blue); stroke: none; animation: led 2.4s ease-in-out infinite; }
-@keyframes led { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
-.drawing .board > g:first-of-type :is(rect, path, circle):not(.led) { stroke-dasharray: 1; stroke-dashoffset: 1; animation: draw 1.8s var(--ease) forwards; }
-.drawing .board > g:first-of-type :is(.pcb, .shield) { fill-opacity: 0; animation: draw 1.8s var(--ease) forwards, fill .6s 1.2s forwards; }
-.drawing .board > g:first-of-type text { opacity: 0; animation: fade .6s 1.3s forwards; }
-@keyframes draw { to { stroke-dashoffset: 0; } }
-@keyframes fill { to { fill-opacity: 1; } }
-@keyframes fade { to { opacity: 1; } }
-
-.board .call path { stroke: var(--faint); stroke-width: .8; stroke-dasharray: 2 2; }
-.board .call circle { fill: var(--blue); stroke: #fff; stroke-width: 1.5; }
-.board text.co { font: 500 11px var(--sans); fill: var(--ink); }
-.board text.co.l { text-anchor: end; }
-.board text.co.r { text-anchor: start; }
-.drawing .call { opacity: 0; animation: fade .5s 1.5s forwards; }
-.drawing:not(.go) * { animation-play-state: paused !important; }
-.wire .node rect { rx: var(--r); }
 .fl-link .btn { height: 36px; }
 .fl-more { margin-top: 16px; border-top: 1px solid var(--line-soft); }
 .fl-more summary { min-height: 48px; font-size: 14px; color: var(--muted); }

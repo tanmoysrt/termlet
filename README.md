@@ -15,6 +15,9 @@
 
 **termlet** turns a $3 ESP8266 or $5 ESP32 into a remote console for any Linux machine. Plug the board into a USB port and open a Linux login prompt in your browser over Wi-Fi, even when SSH stops answering.
 
+> [!WARNING]
+> termlet is a proof of concept, and an LLM helped write much of the code. Please review it and test it on your own setup first. Bug reports and fixes are welcome.
+
 Use it on your home network with a password, or connect remotely through your own free Cloudflare Worker with passkeys. You do not need an HDMI capture card, a Raspberry Pi, or open router ports.
 
 | | |

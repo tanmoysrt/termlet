@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>termlet: A $3 remote Linux console over USB</title>
-<meta name="description" content="A $3 ESP8266 or $5 ESP32 board for the desktop you run as a home server. Wake it from anywhere, see when it is up, and get a console when SSH breaks.">
+<title>termlet: A $3 Linux console for your home server</title>
+<meta name="description" content="A small Wi-Fi board on your server's USB port. Turn the server on from anywhere, see that it booted, and log in when SSH is down.">
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <script>document.documentElement.classList.add('js','r-soft');document.documentElement.classList.toggle('still',navigator.webdriver||location.search.includes('still')||matchMedia('(prefers-reduced-motion: reduce)').matches)</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -17,22 +17,21 @@
 <div class="sheet">
   <nav>
     <a class="logo" href="#"><i>&gt;_</i>termlet</a>
-    <div class="links"><a href="#board">Board</a><a href="#how">How it works</a><a href="#faq">FAQ</a><a href="https://github.com/tanmoysrt/termlet" target="_blank" rel="noopener">GitHub</a></div>
+    <div class="links"><a href="#how">How it works</a><a href="#faq">FAQ</a><a href="https://github.com/tanmoysrt/termlet" target="_blank" rel="noopener">GitHub</a></div>
   </nav>
 
   <section class="sec hero">
-    <h1><span>Wake it.</span> <span>Check it.</span> <span><em>Fix it.</em></span></h1>
-    <p class="lead">A $3 board for the desktop you run as a home server. Turn it on from anywhere, see when it is up, and get a console when SSH breaks.</p>
+    <h1 class="h-new">A $3 Linux console for your home server.</h1>
+    <p class="lead">A small Wi-Fi board on your server's USB port. Turn the server on from anywhere, see that it booted, and log in when SSH is down.</p>
     <div class="cta">
       <a class="btn primary" href="#flash">Flash your board</a>
-      <a class="btn" href="https://github.com/tanmoysrt/termlet" target="_blank" rel="noopener"><svg class="star" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/></svg>Star on GitHub</a>
+      <a class="btn" href="https://github.com/tanmoysrt/termlet" target="_blank" rel="noopener">View on GitHub</a>
     </div>
-    <p class="oss">Free and open source · MIT</p>
 
     <div class="stage" data-tour>
       <div class="seg"><div class="seg-in" role="tablist" aria-label="What termlet does">
         <span class="thumb" aria-hidden="true"></span>
-        <button class="tab" role="tab" aria-controls="tour-pane" data-step="wake" data-text="Turn it on from anywhere with Wake-on-LAN.">Wake it</button>
+        <button class="tab" role="tab" aria-controls="tour-pane" data-step="wake" data-text="Turn it on from your phone with Wake-on-LAN.">Wake it</button>
         <button class="tab" role="tab" aria-controls="tour-pane" data-step="check" data-text="See that it is up before you SSH in.">Check it</button>
         <button class="tab" role="tab" aria-controls="tour-pane" data-step="fix" data-text="Get a console when SSH breaks. Restart or power off.">Fix it</button>
       </div></div>
@@ -62,97 +61,63 @@
           <div class="term" data-pane="fix"></div>
         </div>
       </div>
-      <p class="fine">Wake-on-LAN needs wired Ethernet and Wake-on-LAN turned on in the BIOS. The board needs power while the server is off.</p>
     </div>
-  </section>
-
-  <section class="sec why center" data-reveal>
-    <h2>Why I built termlet</h2>
-    <div class="note">
-      <p>I have a good desktop. When I moved most of my work to a laptop, the desktop sat in a corner and got dusty. So I made it a home server for my experiments.</p>
-      <p>I keep it off, and I turn it on only when I need it. When it is up, Tailscale and SSH are enough. But to turn it on, to see if it booted, or to fix it when SSH broke, I had to walk over to it.</p>
-      <p>A KVM does this. Even a cheap one costs $30 to $50, and a Pi-based KVM costs more. That is a lot for a spare desktop. <b>So I made one for $3.</b></p>
-      <div class="sign"><i>T</i><span><b>Tanmoy</b>made termlet for his own desktop</span></div>
-    </div>
-  </section>
-
-  <section class="sec product" id="board">
-    <div data-reveal>
-      <h2>One $3 board. Free firmware.</h2>
-      <p class="sub">An ESP8266 NodeMCU. It plugs into one USB port. ESP32 works too.</p>
-    </div>
-    <div class="bigboard" data-board="esp8266" data-callouts data-draw></div>
-    <div class="board-sm" data-board="esp8266" data-numbered></div>
-    <ol class="parts"><li>Wi-Fi antenna</li><li>Status LED</li><li>CP2102 USB serial</li><li>Micro-USB to the desktop</li></ol>
-    <div class="facts num" data-reveal><div><b>$3</b>board</div><div><b>1</b>USB port</div><div><b>0</b>open ports</div><div><b>MIT</b>license</div></div>
   </section>
 
   <section class="sec center" id="how">
     <div data-reveal>
-      <h2>You're not home. It doesn't matter.</h2>
-      <p class="sub">The board connects out to your own free Cloudflare relay.</p>
+      <h2>How it works</h2>
+      <p class="sub">Open your server's console from your phone.</p>
     </div>
-    <div class="wire" data-reveal>
-      <svg class="h" viewBox="0 0 1008 236">
-        <path id="w1" class="line" d="M150 70H322"/>
-        <path id="w2" class="line" d="M434 70H574"/>
-        <path id="w3" class="line" d="M686 70H858"/>
-        <text class="lbl" x="236" y="58">HTTPS · passkey</text>
-        <text class="lbl" x="504" y="58">WSS · outbound</text>
-        <text class="lbl" x="772" y="58">USB serial</text>
-        <path class="alt" d="M94 180V200H630V180"/>
-        <text class="lbl g" x="362" y="224">At home: termlet.local with a password</text>
-        <g fill="var(--blue)">
-          <circle r="3.5"><animateMotion dur="2.4s" repeatCount="indefinite"><mpath href="#w1"/></animateMotion></circle>
-          <circle r="3.5"><animateMotion dur="2.4s" begin="-1.6s" repeatCount="indefinite"><mpath href="#w2"/></animateMotion></circle>
-          <circle r="3.5"><animateMotion dur="2.4s" begin="-0.8s" repeatCount="indefinite"><mpath href="#w3"/></animateMotion></circle>
-        </g>
-        <g class="node" transform="translate(38 14)"><rect width="112" height="112" /><path d="M38 30h36v52H38zM52 74h8"/><text x="56" y="140">Your phone</text><text class="s" x="56" y="158">any browser</text></g>
-        <g class="node" transform="translate(322 14)"><rect width="112" height="112" /><path d="M39 74a11 11 0 0 1 1-22 15 15 0 0 1 29-2 12 12 0 0 1 4 24H39z"/><text x="56" y="140">Cloudflare relay</text><text class="s" x="56" y="158">your account</text></g>
-        <g class="node" transform="translate(574 14)"><rect width="112" height="112" style="stroke:var(--blue)"/><path d="M36 38h40v36H36zM44 74v8M68 74v8M50 50l6 6-6 6M60 62h8"/><text x="56" y="140">termlet</text><text class="s" x="56" y="158">ESP8266</text></g>
-        <g class="node" transform="translate(858 14)"><rect width="112" height="112" /><path d="M36 34h40v18H36zM36 58h40v18H36zM44 43h.01M44 67h.01"/><text x="56" y="140">homelab</text><text class="s" x="56" y="158">Fedora 44</text></g>
-      </svg>
-      <svg class="v" viewBox="-4 -4 324 500">
-        <path id="v0" class="line" d="M36 72V128"/><text class="lbl" x="60" y="104" style="text-anchor:start">HTTPS · passkey</text><g class="node" transform="translate(0 0)"><rect width="72" height="72" /><path transform="translate(0 0) scale(.643)" d="M38 30h36v52H38zM52 74h8"/><text x="96" y="32" style="text-anchor:start">Your phone</text><text class="s" x="96" y="52" style="text-anchor:start">any browser</text></g><path id="v1" class="line" d="M36 200V256"/><text class="lbl" x="60" y="232" style="text-anchor:start">WSS · outbound</text><g class="node" transform="translate(0 128)"><rect width="72" height="72" /><path transform="translate(0 0) scale(.643)" d="M39 74a11 11 0 0 1 1-22 15 15 0 0 1 29-2 12 12 0 0 1 4 24H39z"/><text x="96" y="32" style="text-anchor:start">Cloudflare relay</text><text class="s" x="96" y="52" style="text-anchor:start">your account</text></g><path id="v2" class="line" d="M36 328V384"/><text class="lbl" x="60" y="360" style="text-anchor:start">USB serial</text><g class="node" transform="translate(0 256)"><rect width="72" height="72" style="stroke:var(--blue)"/><path transform="translate(0 0) scale(.643)" d="M36 38h40v36H36zM44 74v8M68 74v8M50 50l6 6-6 6M60 62h8"/><text x="96" y="32" style="text-anchor:start">termlet</text><text class="s" x="96" y="52" style="text-anchor:start">ESP8266</text></g><g class="node" transform="translate(0 384)"><rect width="72" height="72" /><path transform="translate(0 0) scale(.643)" d="M36 34h40v18H36zM36 58h40v18H36zM44 43h.01M44 67h.01"/><text x="96" y="32" style="text-anchor:start">homelab</text><text class="s" x="96" y="52" style="text-anchor:start">Fedora 44</text></g>
-        <g fill="var(--blue)"><circle r="3.5"><animateMotion dur="1.8s" begin="-0.0s" repeatCount="indefinite"><mpath href="#v0"/></animateMotion></circle><circle r="3.5"><animateMotion dur="1.8s" begin="-0.6s" repeatCount="indefinite"><mpath href="#v1"/></animateMotion></circle><circle r="3.5"><animateMotion dur="1.8s" begin="-1.2s" repeatCount="indefinite"><mpath href="#v2"/></animateMotion></circle></g>
-        <text class="lbl g" x="0" y="488" style="text-anchor:start">At home: termlet.local with a password</text>
-      </svg>
-    </div>
-  </section>
-
-  <section class="sec center" id="compare">
-    <h2 data-reveal><span>A KVM costs $30 or more.</span> <span>termlet costs $3.</span></h2>
-    <div data-reveal>
-      <div class="cmp num">
-        <div class="cmp-row"><span></span><span>IP KVM</span><span>termlet</span></div>
-        <div class="cmp-row cost"><span>Device cost</span><span>$30 to $400</span><span>$3 to $5</span></div>
-        <div class="cmp-row"><span>Shows</span><span>Screen, BIOS, boot menu</span><span>Linux console</span></div>
-        <div class="cmp-row"><span>Plugs into</span><span>HDMI and USB</span><span>One USB port</span></div>
-        <div class="cmp-row"><span>Setup</span><span>A box, HDMI and USB cables</span><span>A board and the Linux bridge</span></div>
+    <div class="how2" data-reveal>
+      <div class="desk">
+        <svg class="dg" viewBox="0 0 1008 164" role="img" aria-label="Your phone connects over HTTPS with a passkey to your Cloudflare Worker, termlet connects out over WSS, and plugs into your server over USB serial">
+          <path class="line" d="M182 64H322"/>
+          <text class="lbl" x="252" y="52">HTTPS · passkey</text>
+          <path class="line" d="M434 64H574"/>
+          <text class="lbl" x="504" y="52">WSS · outbound</text>
+          <path class="line" d="M686 64H826"/>
+          <text class="lbl" x="756" y="52">USB serial</text>
+          <g class="node" data-n="phone" transform="translate(70 8)"><rect width="112" height="112"/><path d="M38 30h36v52H38zM52 74h8"/><text x="56" y="148">Your phone</text></g>
+          <g class="node" data-n="worker" transform="translate(322 8)"><rect width="112" height="112"/><path d="M39 74a11 11 0 0 1 1-22 15 15 0 0 1 29-2 12 12 0 0 1 4 24H39z"/><text x="56" y="148">Your Worker</text></g>
+          <g class="node" data-n="board" transform="translate(574 8)"><rect width="112" height="112"/><path d="M36 38h40v36H36zM44 74v8M68 74v8M50 50l6 6-6 6M60 62h8"/><text x="56" y="148">termlet</text></g>
+          <g class="node" data-n="server" transform="translate(826 8)"><rect width="112" height="112"/><path d="M36 34h40v18H36zM36 58h40v18H36zM44 43h.01M44 67h.01"/><text x="56" y="148">Your server</text></g>
+        </svg>
+        <div class="notes4">
+          <p>Any browser</p>
+          <p>Free Cloudflare account</p>
+          <p>$3 board on USB</p>
+          <p>Runs the bridge</p>
+        </div>
+        <p class="home-note">Home only? Skip the Worker and open termlet.local.</p>
       </div>
-      <p class="cmp-end">Need the BIOS? Choose a KVM. <b>Need the Linux console? Plug in termlet.</b></p>
+      <div class="mob">
+        <ol class="vflow">
+          <li class="vrow" data-n="phone"><span class="ico"><svg viewBox="22 22 68 68"><path d="M38 30h36v52H38zM52 74h8"/></svg></span><div><b>Your phone</b><p>Any browser</p></div></li>
+          <li class="vhop"><span>HTTPS · passkey</span></li>
+          <li class="vrow" data-n="worker"><span class="ico"><svg viewBox="22 22 68 68"><path d="M39 74a11 11 0 0 1 1-22 15 15 0 0 1 29-2 12 12 0 0 1 4 24H39z"/></svg></span><div><b>Your Worker</b><p>Free Cloudflare account</p></div></li>
+          <li class="vhop"><span>WSS · outbound</span></li>
+          <li class="vrow" data-n="board"><span class="ico"><svg viewBox="22 22 68 68"><path d="M36 38h40v36H36zM44 74v8M68 74v8M50 50l6 6-6 6M60 62h8"/></svg></span><div><b>termlet</b><p>$3 board on USB</p></div></li>
+          <li class="vhop"><span>USB serial</span></li>
+          <li class="vrow" data-n="server"><span class="ico"><svg viewBox="22 22 68 68"><path d="M36 34h40v18H36zM36 58h40v18H36zM44 43h.01M44 67h.01"/></svg></span><div><b>Your server</b><p>Runs the bridge</p></div></li>
+        </ol>
+        <p class="vhome">Home only? Skip the Worker and open termlet.local.</p>
+      </div>
     </div>
   </section>
 
-  <section class="sec faq center" id="faq">
-    <h2 data-reveal>Questions</h2>
-    <div data-reveal>
-      <details open><summary>Can I see the BIOS or the boot menu?</summary><p>No. termlet shows the Linux console only.</p></details>
-      <details><summary>How does the board stay on when the server is off?</summary><p>In the BIOS, turn off ErP, or turn on USB power in S5. Then the USB port keeps power while the server is off.</p></details>
-      <details><summary>What if Linux freezes?</summary><p>The console and Restart need Linux to answer. Today, if Linux hangs, cut the power, for example with a smart plug. A later version will connect to the power and reset pins on the motherboard, so termlet can force a reboot.</p></details>
-      <details><summary>Do I need a Cloudflare account?</summary><p>Only for access from anywhere. The free plan is enough. At home, you do not need it.</p></details>
-      <details><summary>Which systems does it support?</summary><p>Linux with systemd. The installer adds a small bridge and a login prompt on the USB port.</p></details>
+  <section class="sec why center" data-reveal>
+    <h2>Why I made it</h2>
+    <div class="note">
+      <p>I moved most of my work to a laptop, and my desktop sat unused. So I made it a home server for my experiments. I keep it off and turn it on only when I need it.</p>
+      <p>When it is up, Tailscale and SSH are enough. But to turn it on, or to fix it when SSH broke, I had to walk over to it. A KVM can do this, but even a cheap one costs $30 to $50. So I made termlet with a $3 board.</p>
     </div>
-  </section>
-
-  <section class="sec statement">
-    <h2 data-reveal>SSH is for when it's up. <em>termlet is for when it's not.</em></h2>
   </section>
 
   <section class="sec flash center" id="flash">
     <div data-reveal>
-      <h2>Flash it from this page.</h2>
-      <p class="sub">Plug in your board with a USB data cable.</p>
+      <h2>Flash your board</h2>
+      <p class="sub">You need an ESP8266 or ESP32 board and a USB data cable.</p>
       <ol class="steps" data-flash-steps>
         <li data-step="1">Choose your board</li>
         <li data-step="2">Flash termlet</li>
@@ -162,6 +127,19 @@
     <div class="panel fl" data-flasher aria-live="polite"></div>
   </section>
 
+  <section class="sec faq center" id="faq">
+    <h2 data-reveal>Questions</h2>
+    <div data-reveal>
+      <details open><summary>Can I see the BIOS or the boot menu?</summary><p>No. termlet shows the Linux console only. For the BIOS, you need a KVM.</p></details>
+      <details><summary>Which boards work?</summary><p>ESP8266: NodeMCU and Wemos D1 mini. ESP32: ESP32 DevKit V1. Each costs $3 to $5. Use a USB data cable, not a charge-only cable.</p></details>
+      <details><summary>What does Wake-on-LAN need?</summary><p>Wired Ethernet, and Wake-on-LAN turned on in the BIOS. The board sends the wake packet from your home network.</p></details>
+      <details><summary>How does the board stay on when the server is off?</summary><p>In the BIOS, turn off ErP, or turn on USB power in S5. Then the USB port keeps power while the server is off.</p></details>
+      <details><summary>What if Linux freezes?</summary><p>The console and Restart need Linux to answer. Today, if Linux hangs, cut the power, for example with a smart plug. A later version will connect to the power and reset pins on the motherboard, so termlet can force a reboot.</p></details>
+      <details><summary>Do I need a Cloudflare account?</summary><p>Only for access from outside your home. The free plan is enough. At home, open termlet.local.</p></details>
+      <details><summary>Which systems does it support?</summary><p>Linux with systemd. The installer adds a small bridge and a login prompt on the USB port.</p></details>
+    </div>
+  </section>
+
   <footer>
     <div>Release<b data-release-footer>v1.0</b></div>
     <div>License<b><a class="link" href="https://github.com/tanmoysrt/termlet/blob/main/LICENSE" target="_blank" rel="noopener">MIT</a></b></div>
@@ -169,7 +147,6 @@
     <div>Made by<b><a class="link" href="https://github.com/tanmoysrt" target="_blank" rel="noopener">Tanmoy</a></b></div>
   </footer>
 </div>
-<script src="art.js"></script>
 <script src="tour.js"></script>
 <script type="module" src="flasher.js"></script>
 <script src="motion.js"></script>

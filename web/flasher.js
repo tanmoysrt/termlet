@@ -234,6 +234,8 @@ async function initFlasher(root) {
   let busy = false
 
   const syncSteps = () => {
+    const steps = document.querySelector('[data-flash-steps]')
+    if (steps) steps.hidden = state === 'unsupported'
     const active = state === 'done' ? 3 : state === 'ready' || state === 'unsupported' ? 1 : 2
     document.querySelectorAll('[data-flash-steps] li').forEach((li) => {
       const n = Number(li.dataset.step)
